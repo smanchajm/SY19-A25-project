@@ -1,0 +1,23 @@
+# Claude Code files
+.claude/
+CLAUDE.md
+
+# R files
+.Rproj.user/
+.Rhistory
+.RData
+.Ruserdata
+*.Rproj
+
+# R Markdown outputs
+*.html
+*.pdf
+
+# Temporary files
+*~
+.DS_Store
+Thumbs.db
+
+# IDE files
+.vscode/
+.idea/
