@@ -1,0 +1,284 @@
+```{r setup, include=FALSE}
+set.seed(123)  # Pour reproductibilité
+```
+
+# Chargement des données et packages
+
+```{r libraries}
+library(glmnet)        # Ridge, Lasso, Elastic Net (inclut CV)
+library(randomForest)  # Random Forest
+```
+
+```{r load_data}
+# Chargement des données
+data_path <- "data/simulated_data/TP5_a25_reg_app.txt"
+data_reg <- read.table(data_path, header = TRUE, sep = " ", quote = "\"")
+
+# Séparation X et y
+X <- as.matrix(data_reg[, -which(names(data_reg) == "y")])
+y <- data_reg$y
+
+cat("Dimensions des données:\n")
+cat("  X:", dim(X), "\n")
+cat("  y:", length(y), "\n")
+```
+
+# Préparation : Train/Test Split
+
+```{r train_test_split}
+# Division 80/20 pour évaluation finale
+# Note: La validation croisée sera faite sur le train set
+train_index <- sample(1:nrow(X), 0.8 * nrow(X))
+test_index <- setdiff(1:nrow(X), train_index)
+
+X_train <- X[train_index, ]
+y_train <- y[train_index]
+X_test <- X[test_index, ]
+y_test <- y[test_index]
+
+cat("Train set:", length(y_train), "observations\n")
+cat("Test set:", length(y_test), "observations\n")
+```
+
+# Modèle 1 : Régression Linéaire Simple (Baseline)
+
+```{r model_ols}
+# Régression linéaire ordinaire - risque de sur-apprentissage!
+model_ols <- lm(y_train ~ X_train)
+
+# Prédictions
+pred_ols_train <- predict(model_ols)
+pred_ols_test <- predict(model_ols, newdata = data.frame(X_train = X_test))
+
+# Métriques
+rmse_ols_train <- sqrt(mean((y_train - pred_ols_train)^2))
+rmse_ols_test <- sqrt(mean((y_test - pred_ols_test)^2))
+r2_ols_train <- summary(model_ols)$r.squared
+r2_ols_test <- 1 - sum((y_test - pred_ols_test)^2) / sum((y_test - mean(y_test))^2)
+
+cat("=== RÉGRESSION LINÉAIRE SIMPLE ===\n")
+cat("RMSE Train:", round(rmse_ols_train, 4), "\n")
+cat("RMSE Test:", round(rmse_ols_test, 4), "\n")
+cat("R² Train:", round(r2_ols_train, 4), "\n")
+cat("R² Test:", round(r2_ols_test, 4), "\n")
+```
+
+# Modèle 2 : Ridge Regression (L2)
+
+```{r model_ridge}
+# Ridge avec validation croisée pour trouver le meilleur lambda
+cv_ridge <- cv.glmnet(X_train, y_train, alpha = 0, nfolds = 10)
+
+# Meilleur lambda
+lambda_ridge <- cv_ridge$lambda.min
+cat("Meilleur lambda (Ridge):", round(lambda_ridge, 4), "\n\n")
+
+# Entraînement avec le meilleur lambda
+model_ridge <- glmnet(X_train, y_train, alpha = 0, lambda = lambda_ridge)
+
+# Prédictions
+pred_ridge_train <- predict(model_ridge, newx = X_train)
+pred_ridge_test <- predict(model_ridge, newx = X_test)
+
+# Métriques
+rmse_ridge_train <- sqrt(mean((y_train - pred_ridge_train)^2))
+rmse_ridge_test <- sqrt(mean((y_test - pred_ridge_test)^2))
+r2_ridge_train <- 1 - sum((y_train - pred_ridge_train)^2) / sum((y_train - mean(y_train))^2)
+r2_ridge_test <- 1 - sum((y_test - pred_ridge_test)^2) / sum((y_test - mean(y_test))^2)
+
+cat("=== RIDGE REGRESSION ===\n")
+cat("RMSE Train:", round(rmse_ridge_train, 4), "\n")
+cat("RMSE Test:", round(rmse_ridge_test, 4), "\n")
+cat("R² Train:", round(r2_ridge_train, 4), "\n")
+cat("R² Test:", round(r2_ridge_test, 4), "\n")
+```
+
+```{r ridge_plot}
+# Graphique de l'évolution du RMSE en fonction de lambda
+plot(cv_ridge, main = "Ridge: Cross-Validation pour sélection de lambda")
+```
+
+# Modèle 3 : Lasso Regression (L1)
+
+```{r model_lasso}
+# Lasso avec validation croisée
+cv_lasso <- cv.glmnet(X_train, y_train, alpha = 1, nfolds = 10)
+
+# Meilleur lambda
+lambda_lasso <- cv_lasso$lambda.min
+cat("Meilleur lambda (Lasso):", round(lambda_lasso, 4), "\n")
+
+# Entraînement
+model_lasso <- glmnet(X_train, y_train, alpha = 1, lambda = lambda_lasso)
+
+# Nombre de variables sélectionnées
+coef_lasso <- coef(model_lasso)
+n_selected <- sum(coef_lasso != 0) - 1  # -1 pour l'intercept
+cat("Variables sélectionnées par Lasso:", n_selected, "/", ncol(X), "\n\n")
+
+# Prédictions
+pred_lasso_train <- predict(model_lasso, newx = X_train)
+pred_lasso_test <- predict(model_lasso, newx = X_test)
+
+# Métriques
+rmse_lasso_train <- sqrt(mean((y_train - pred_lasso_train)^2))
+rmse_lasso_test <- sqrt(mean((y_test - pred_lasso_test)^2))
+r2_lasso_train <- 1 - sum((y_train - pred_lasso_train)^2) / sum((y_train - mean(y_train))^2)
+r2_lasso_test <- 1 - sum((y_test - pred_lasso_test)^2) / sum((y_test - mean(y_test))^2)
+
+cat("=== LASSO REGRESSION ===\n")
+cat("RMSE Train:", round(rmse_lasso_train, 4), "\n")
+cat("RMSE Test:", round(rmse_lasso_test, 4), "\n")
+cat("R² Train:", round(r2_lasso_train, 4), "\n")
+cat("R² Test:", round(r2_lasso_test, 4), "\n")
+```
+
+```{r lasso_plot}
+# Graphique de l'évolution du RMSE en fonction de lambda
+plot(cv_lasso, main = "Lasso: Cross-Validation pour sélection de lambda")
+```
+
+```{r lasso_coefficients}
+# Variables les plus importantes (coefficients non nuls)
+coef_df <- data.frame(
+  Variable = rownames(coef_lasso)[which(coef_lasso != 0)],
+  Coefficient = as.numeric(coef_lasso[which(coef_lasso != 0)])
+)
+
+# Retirer l'intercept et trier
+coef_df <- coef_df[coef_df$Variable != "(Intercept)", ]
+coef_df <- coef_df[order(abs(coef_df$Coefficient), decreasing = TRUE), ]
+
+cat("\nTop 10 variables sélectionnées par Lasso:\n")
+print(head(coef_df, 10))
+```
+
+# Modèle 4 : Elastic Net
+
+```{r model_elasticnet}
+# Elastic Net (alpha = 0.5 : équilibre entre Ridge et Lasso)
+cv_enet <- cv.glmnet(X_train, y_train, alpha = 0.5, nfolds = 10)
+
+# Meilleur lambda
+lambda_enet <- cv_enet$lambda.min
+cat("Meilleur lambda (Elastic Net):", round(lambda_enet, 4), "\n\n")
+
+# Entraînement
+model_enet <- glmnet(X_train, y_train, alpha = 0.5, lambda = lambda_enet)
+
+# Prédictions
+pred_enet_train <- predict(model_enet, newx = X_train)
+pred_enet_test <- predict(model_enet, newx = X_test)
+
+# Métriques
+rmse_enet_train <- sqrt(mean((y_train - pred_enet_train)^2))
+rmse_enet_test <- sqrt(mean((y_test - pred_enet_test)^2))
+r2_enet_train <- 1 - sum((y_train - pred_enet_train)^2) / sum((y_train - mean(y_train))^2)
+r2_enet_test <- 1 - sum((y_test - pred_enet_test)^2) / sum((y_test - mean(y_test))^2)
+
+cat("=== ELASTIC NET ===\n")
+cat("RMSE Train:", round(rmse_enet_train, 4), "\n")
+cat("RMSE Test:", round(rmse_enet_test, 4), "\n")
+cat("R² Train:", round(r2_enet_train, 4), "\n")
+cat("R² Test:", round(r2_enet_test, 4), "\n")
+```
+
+# Modèle 5 : Random Forest
+
+```{r model_rf}
+# Random Forest avec moins d'arbres pour éviter le surapprentissage
+model_rf <- randomForest(
+  x = X_train,
+  y = y_train,
+  ntree = 100,           # Nombre d'arbres
+  mtry = 10,             # Variables considérées à chaque split (sqrt(100) ≈ 10)
+  importance = TRUE
+)
+
+# Prédictions
+pred_rf_train <- predict(model_rf, newdata = X_train)
+pred_rf_test <- predict(model_rf, newdata = X_test)
+
+# Métriques
+rmse_rf_train <- sqrt(mean((y_train - pred_rf_train)^2))
+rmse_rf_test <- sqrt(mean((y_test - pred_rf_test)^2))
+r2_rf_train <- 1 - sum((y_train - pred_rf_train)^2) / sum((y_train - mean(y_train))^2)
+r2_rf_test <- 1 - sum((y_test - pred_rf_test)^2) / sum((y_test - mean(y_test))^2)
+
+cat("=== RANDOM FOREST ===\n")
+cat("RMSE Train:", round(rmse_rf_train, 4), "\n")
+cat("RMSE Test:", round(rmse_rf_test, 4), "\n")
+cat("R² Train:", round(r2_rf_train, 4), "\n")
+cat("R² Test:", round(r2_rf_test, 4), "\n")
+```
+
+```{r rf_importance}
+# Variables les plus importantes
+importance_rf <- as.data.frame(importance(model_rf))
+importance_rf <- importance_rf[order(importance_rf$`%IncMSE`, decreasing = TRUE), ]
+
+cat("\nTop 10 variables les plus importantes (Random Forest):\n")
+print(head(importance_rf[, "%IncMSE", drop = FALSE], 10))
+```
+
+# Comparaison des Modèles
+
+```{r comparison_table}
+# Tableau récapitulatif
+results <- data.frame(
+  Modèle = c("OLS (Baseline)", "Ridge", "Lasso", "Elastic Net", "Random Forest"),
+  RMSE_Train = c(rmse_ols_train, rmse_ridge_train, rmse_lasso_train,
+                 rmse_enet_train, rmse_rf_train),
+  RMSE_Test = c(rmse_ols_test, rmse_ridge_test, rmse_lasso_test,
+                rmse_enet_test, rmse_rf_test),
+  R2_Train = c(r2_ols_train, r2_ridge_train, r2_lasso_train,
+               r2_enet_train, r2_rf_train),
+  R2_Test = c(r2_ols_test, r2_ridge_test, r2_lasso_test,
+              r2_enet_test, r2_rf_test)
+)
+
+# Calcul de l'écart Train/Test (indicateur de sur-apprentissage)
+results$Écart_RMSE <- results$RMSE_Test - results$RMSE_Train
+results$Écart_R2 <- results$R2_Train - results$R2_Test
+
+cat("=== COMPARAISON DES MODÈLES ===\n\n")
+print(results)
+```
+
+# Analyse des Résidus du Meilleur Modèle
+
+```{r residuals_analysis}
+# Identifier le meilleur modèle (RMSE Test le plus bas)
+best_model_idx <- which.min(results$RMSE_Test)
+best_model_name <- results$Modèle[best_model_idx]
+
+# Récupérer les prédictions du meilleur modèle
+if(best_model_name == "Ridge") {
+  pred_best <- pred_ridge_test
+} else if(best_model_name == "Lasso") {
+  pred_best <- pred_lasso_test
+} else if(best_model_name == "Elastic Net") {
+  pred_best <- pred_enet_test
+} else if(best_model_name == "Random Forest") {
+  pred_best <- pred_rf_test
+} else {
+  pred_best <- pred_ols_test
+}
+
+# Calcul des résidus
+residuals <- y_test - pred_best
+
+# Graphiques des résidus
+par(mfrow = c(1, 2))
+# Résidus vs Prédictions
+plot(pred_best, residuals,
+     main = paste("Résidus vs Prédictions -", best_model_name),
+     xlab = "Valeurs prédites", ylab = "Résidus",
+     col = "steelblue", pch = 19, cex = 0.8)
+abline(h = 0, col = "red", lty = 2, lwd = 2)
+
+# Q-Q plot des résidus
+qqnorm(residuals, main = paste("Q-Q Plot -", best_model_name),
+       col = "steelblue", pch = 19, cex = 0.8)
+qqline(residuals, col = "red", lwd = 2)
+```
