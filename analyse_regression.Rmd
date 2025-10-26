@@ -129,6 +129,45 @@ data_reg %>%
   theme_minimal()
 ```
 
+*Remarque:* Les variables explicatives semblent semblent être toutes générées à partir d'une distribution uniforme entre 0 et 10. En effectuant un test de Kolmogorov-Smirnov pour chaque variable, on confirme cette hypothèse pour 94 variables sur 100 au seuil 0,05. Sur la base des distributions observées, on admettra que les 6 autres variables sont également uniformes.
+
+```{r ks_tests}
+## Tests de Kolmogorov-Smirnov pour les 100 variables
+
+### H0 : la variable suit une loi uniforme sur [0;10]
+
+var_to_pvalue <- data.frame(
+  variable = character(),
+  D_statistic = numeric(),
+  p_value = numeric()
+)
+for (i in 1:100) {
+  var_name <- paste0("X", i)
+  ks_result <- ks.test(data_reg[[var_name]], "punif", min = 0, max = 10)
+  print(paste("KS test for", var_name, ": D =", ks_result$statistic, ", p-value =", ks_result$p.value))
+  var_to_pvalue <- rbind(var_to_pvalue, data.frame(
+    variable = var_name,
+    D_statistic = ks_result$statistic,
+    p_value = ks_result$p.value
+  ))
+}
+
+### Pick the variables withp-values under a certain threshold (e.g., 0.05)
+threshold <- 0.05
+(significant_vars <- var_to_pvalue[
+  var_to_pvalue$p_value < threshold,
+]$variable)
+
+print(paste("Variables rejetant H0 au seuil", threshold, ":", paste(significant_vars, collapse = ", ")))
+
+# Plot histograms for significant variables
+par(mfrow = c(2, 3)) # Grille 2x3 pour 6 graphiques
+for (var in significant_vars) {
+  hist(data_reg[[var]], main = paste("Histogram of", var), xlab = var, breaks = 10, col = "lightblue")
+}
+par(mfrow = c(1, 1)) # Réinitialiser la grille
+```
+
 # Analyse des corrélations
 
 ## Corrélation avec la variable cible
