@@ -15,7 +15,10 @@ data_path <- "data/simulated_data/TP5_a25_reg_app.txt"
 data_reg <- read.table(data_path, header = TRUE, sep = " ", quote = "\"")
 
 # Séparation X et y
-X <- as.matrix(data_reg[, -which(names(data_reg) == "y")])
+# Pour lm() : garder en data frame
+# Pour glmnet/randomForest : convertir en matrice au besoin
+X <- data_reg[, -which(names(data_reg) == "y")]
+X_matrix <- as.matrix(X) # Version matrice pour glmnet
 y <- data_reg$y
 
 cat("Dimensions des données:\n")
@@ -31,9 +34,16 @@ cat("  y:", length(y), "\n")
 train_index <- sample(1:nrow(X), 0.8 * nrow(X))
 test_index <- setdiff(1:nrow(X), train_index)
 
+# Data frames pour lm()
 X_train <- X[train_index, ]
-y_train <- y[train_index]
 X_test <- X[test_index, ]
+
+# Matrices pour glmnet
+X_train_matrix <- X_matrix[train_index, ]
+X_test_matrix <- X_matrix[test_index, ]
+
+# Variable cible
+y_train <- y[train_index]
 y_test <- y[test_index]
 
 cat("Train set:", length(y_train), "observations\n")
@@ -42,13 +52,16 @@ cat("Test set:", length(y_test), "observations\n")
 
 # Modèle 1 : Régression Linéaire Simple (Baseline)
 
+## Prédictions
 ```{r model_ols}
-# Régression linéaire ordinaire - risque de sur-apprentissage!
-model_ols <- lm(y_train ~ X_train)
+# Régression linéaire **ordinaire** - risque de sur-apprentissage!
+model_ols <- lm(y_train ~ ., data = X_train)
 
 # Prédictions
-pred_ols_train <- predict(model_ols)
-pred_ols_test <- predict(model_ols, newdata = data.frame(X_train = X_test))
+pred_ols_train <- predict.lm(model_ols)
+pred_ols_test <- predict.lm(model_ols, newdata = X_test)
+cat("Jeu d'entraînement -- Nombre de valeurs prédites :", length(pred_ols_train), "\n")
+cat("Jeu de test -- Nombre de valeurs prédites :", length(pred_ols_test), "\n")
 
 # Métriques
 rmse_ols_train <- sqrt(mean((y_train - pred_ols_train)^2))
@@ -67,18 +80,18 @@ cat("R² Test:", round(r2_ols_test, 4), "\n")
 
 ```{r model_ridge}
 # Ridge avec validation croisée pour trouver le meilleur lambda
-cv_ridge <- cv.glmnet(X_train, y_train, alpha = 0, nfolds = 10)
+cv_ridge <- cv.glmnet(X_train_matrix, y_train, alpha = 0, nfolds = 10)
 
 # Meilleur lambda
 lambda_ridge <- cv_ridge$lambda.min
 cat("Meilleur lambda (Ridge):", round(lambda_ridge, 4), "\n\n")
 
 # Entraînement avec le meilleur lambda
-model_ridge <- glmnet(X_train, y_train, alpha = 0, lambda = lambda_ridge)
+model_ridge <- glmnet(X_train_matrix, y_train, alpha = 0, lambda = lambda_ridge)
 
 # Prédictions
-pred_ridge_train <- predict(model_ridge, newx = X_train)
-pred_ridge_test <- predict(model_ridge, newx = X_test)
+pred_ridge_train <- predict(model_ridge, newx = X_train_matrix)
+pred_ridge_test <- predict(model_ridge, newx = X_test_matrix)
 
 # Métriques
 rmse_ridge_train <- sqrt(mean((y_train - pred_ridge_train)^2))
@@ -102,14 +115,14 @@ plot(cv_ridge, main = "Ridge: Cross-Validation pour sélection de lambda")
 
 ```{r model_lasso}
 # Lasso avec validation croisée
-cv_lasso <- cv.glmnet(X_train, y_train, alpha = 1, nfolds = 10)
+cv_lasso <- cv.glmnet(X_train_matrix, y_train, alpha = 1, nfolds = 10)
 
 # Meilleur lambda
 lambda_lasso <- cv_lasso$lambda.min
 cat("Meilleur lambda (Lasso):", round(lambda_lasso, 4), "\n")
 
 # Entraînement
-model_lasso <- glmnet(X_train, y_train, alpha = 1, lambda = lambda_lasso)
+model_lasso <- glmnet(X_train_matrix, y_train, alpha = 1, lambda = lambda_lasso)
 
 # Nombre de variables sélectionnées
 coef_lasso <- coef(model_lasso)
@@ -117,8 +130,8 @@ n_selected <- sum(coef_lasso != 0) - 1  # -1 pour l'intercept
 cat("Variables sélectionnées par Lasso:", n_selected, "/", ncol(X), "\n\n")
 
 # Prédictions
-pred_lasso_train <- predict(model_lasso, newx = X_train)
-pred_lasso_test <- predict(model_lasso, newx = X_test)
+pred_lasso_train <- predict(model_lasso, newx = X_train_matrix)
+pred_lasso_test <- predict(model_lasso, newx = X_test_matrix)
 
 # Métriques
 rmse_lasso_train <- sqrt(mean((y_train - pred_lasso_train)^2))
@@ -157,18 +170,18 @@ print(head(coef_df, 10))
 
 ```{r model_elasticnet}
 # Elastic Net (alpha = 0.5 : équilibre entre Ridge et Lasso)
-cv_enet <- cv.glmnet(X_train, y_train, alpha = 0.5, nfolds = 10)
+cv_enet <- cv.glmnet(X_train_matrix, y_train, alpha = 0.5, nfolds = 10)
 
 # Meilleur lambda
 lambda_enet <- cv_enet$lambda.min
 cat("Meilleur lambda (Elastic Net):", round(lambda_enet, 4), "\n\n")
 
 # Entraînement
-model_enet <- glmnet(X_train, y_train, alpha = 0.5, lambda = lambda_enet)
+model_enet <- glmnet(X_train_matrix, y_train, alpha = 0.5, lambda = lambda_enet)
 
 # Prédictions
-pred_enet_train <- predict(model_enet, newx = X_train)
-pred_enet_test <- predict(model_enet, newx = X_test)
+pred_enet_train <- predict(model_enet, newx = X_train_matrix)
+pred_enet_test <- predict(model_enet, newx = X_test_matrix)
 
 # Métriques
 rmse_enet_train <- sqrt(mean((y_train - pred_enet_train)^2))
@@ -188,7 +201,7 @@ cat("R² Test:", round(r2_enet_test, 4), "\n")
 ```{r model_rf}
 # Random Forest avec moins d'arbres pour éviter le surapprentissage
 model_rf <- randomForest(
-  x = X_train,
+  x = X_train_matrix,
   y = y_train,
   ntree = 100,           # Nombre d'arbres
   mtry = 10,             # Variables considérées à chaque split (sqrt(100) ≈ 10)
@@ -196,8 +209,8 @@ model_rf <- randomForest(
 )
 
 # Prédictions
-pred_rf_train <- predict(model_rf, newdata = X_train)
-pred_rf_test <- predict(model_rf, newdata = X_test)
+pred_rf_train <- predict(model_rf, newdata = X_train_matrix)
+pred_rf_test <- predict(model_rf, newdata = X_test_matrix)
 
 # Métriques
 rmse_rf_train <- sqrt(mean((y_train - pred_rf_train)^2))
