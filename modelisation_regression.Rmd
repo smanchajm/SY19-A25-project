@@ -64,6 +64,8 @@ cat("Jeu d'entraînement -- Nombre de valeurs prédites :", length(pred_ols_trai
 cat("Jeu de test -- Nombre de valeurs prédites :", length(pred_ols_test), "\n")
 
 # Métriques
+
+# NOTE: Y a t'il une raison particulière pour calculer la root MSE plutôt que le MSE lui-même ?
 rmse_ols_train <- sqrt(mean((y_train - pred_ols_train)^2))
 rmse_ols_test <- sqrt(mean((y_test - pred_ols_test)^2))
 r2_ols_train <- summary(model_ols)$r.squared
