@@ -205,7 +205,7 @@ cor_with_y %>%
 
 ## Corrélations entre variables X
 
-On peut direct remarquer que les variables X donc explicatives ne sont que très peu corélées entre elles on on une normale centrée en 0 avec très peu de couples ayant des corrélations supérieures à 0
+On peut direct remarquer que les variables X donc explicatives ne sont que très peu corélées entre elles on on une normale centrée en 0 avec très peu de couples ayant des corrélations supérieures à 0.1 en valeur absolue.
 
 ```{r intercorrelations}
 # Analyse des corrélations entre variables X (multicolinéarité)
