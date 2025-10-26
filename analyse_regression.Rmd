@@ -68,6 +68,9 @@ head(data_reg)
 summary_y <- summary(data_reg$y)
 print(summary_y)
 
+print(paste("Moyenne de y:", round(mean(data_reg$y), 3)))
+print(paste("Écart-type de y:", round(sd(data_reg$y), 3)))
+
 ```
 
 ```{r target_distribution}
@@ -86,6 +89,8 @@ p2 <- ggplot(data_reg, aes(sample = y)) +
 
 gridExtra::grid.arrange(p1, p2, ncol = 2)
 ```
+
+La variable cible y semble suivre une distribution normale de moyenne 17.693 et d'écart-type 61.987. Le Q-Q plot confirme cette hypothèse avec des points proches de la diagonale.
 
 # Analyse des variables explicatives
 
