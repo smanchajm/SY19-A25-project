@@ -1,0 +1,215 @@
+---
+output:
+  pdf_document: default
+  html_document: default
+---
+# Analyse
+
+Petit notebook d'analyse exploratoire du problème de classification avec données simulées. L'objectif est de comprendre la structure des variables prédictives et leur lien avec la variable cible avant de choisir les modèles supervisés adaptés.
+
+## Pb de dimensionnalité
+
+Le jeu de données contient 50 variables explicatives pour 500 observations, dont 45 variables numériques et 5 variables catégorielles discrètes. Cette configuration implique :
+- **Risque de sur-apprentissage** : la frontière de décision peut devenir trop complexe si l'on ne régularise pas ;
+- **Hétérogénéité des distributions** : uniformes et normales coexistent et nécessitent un prétraitement approprié ;
+- **Faible corrélation apparente** : la séparation des classes peut être subtile et nécessiter des modèles non linéaires.
+
+## Analyse de la cible (y)
+
+La variable cible présente trois classes déséquilibrées, les classes 2 et 3 apparaissant environ deux fois plus que la classe 1. Ce déséquilibre doit être pris en compte lors de l'entraînement (pondération, métriques adaptées).
+
+## Variables X
+
+Les variables numériques se répartissent en deux familles : `X1` à `X20` semblent suivre une loi uniforme sur $[0, 10]$ tandis que `X21` à `X45` présentent des distributions normales centrées proches de $0$ avec des écarts-types compris entre $0$ et $5$. Les variables `X46` à `X50` sont des entiers représentant des catégories ayant une dizaine de modalités.
+
+## Qualité des données
+
+Le jeu de données est propre (aucune valeur manquante, pas de doublons) et les corrélations entre variables numériques restent faibles (principalement entre $-0{,}2$ et $0{,}2$).
+
+------------------------------------------------------------------------
+
+## Chargement des packages et données
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+```
+
+```{r libraries}
+library(tidyverse)
+library(ggcorrplot)
+library(knitr)
+```
+
+```{r load_data}
+data_path <- "data/simulated_data/TP5_a25_clas_app.txt"
+data_clas <- read.table(data_path, header = TRUE, sep = " ", quote = "\"")
+
+cat("Dimensions du dataset:", dim(data_clas), "\n")
+cat("Nombre de variables explicatives:", ncol(data_clas) - 1, "\n")
+cat("Nombre d'observations:", nrow(data_clas), "\n")
+```
+
+```{r metadata}
+numeric_vars <- names(data_clas)[1:45]
+categorical_vars <- names(data_clas)[46:50]
+target_var <- "y"
+
+str(data_clas, list.len = 10)
+head(data_clas)
+```
+
+## Contrôle qualité
+
+```{r data_quality}
+cat("Valeurs manquantes:", sum(is.na(data_clas)), "\n")
+cat("Variables numériques:", sum(sapply(data_clas, is.numeric)), "/", ncol(data_clas), "\n")
+cat("Doublons:", sum(duplicated(data_clas)), "\n")
+```
+
+## Analyse de la variable cible
+
+```{r target_summary}
+y_factor <- factor(data_clas[[target_var]])
+target_counts <- as.data.frame(table(y_factor))
+names(target_counts) <- c("Classe", "Effectif")
+target_props <- target_counts %>%
+  mutate(Proportion = round(Effectif / sum(Effectif), 3))
+
+kable(target_props, caption = "Répartition de la variable cible y")
+```
+
+```{r target_plot}
+ggplot(target_counts, aes(x = Classe, y = Effectif, fill = Classe)) +
+  geom_col(alpha = 0.8, show.legend = FALSE) +
+  geom_text(aes(label = Effectif), vjust = -0.5) +
+  labs(
+    title = "Distribution de la variable cible y",
+    x = "Classe",
+    y = "Effectif"
+  ) +
+  theme_minimal()
+```
+
+## Analyse des variables numériques
+
+```{r numeric_summary}
+numeric_stats <- map_df(numeric_vars, ~{
+  v <- data_clas[[.x]]
+  tibble(
+    Variable = .x,
+    Moyenne = mean(v),
+    Variance = var(v),
+    Ecart_type = sd(v),
+    Min = min(v),
+    Max = max(v)
+  )
+})
+
+kable(head(numeric_stats, 45), digits = 3,
+      caption = "Statistiques descriptives des variables numériques")
+```
+
+```{r numeric_histograms, fig.width=12, fig.height=12}
+op <- par(mfrow = c(7, 7), mar = c(2, 2, 2, 1))
+for (var in numeric_vars) {
+  hist(
+    data_clas[[var]],
+    main = paste("Histogramme de", var),
+    xlab = var,
+    col = "lightblue",
+    border = "white"
+  )
+}
+par(op)
+```
+
+## Analyse des variables catégorielles
+
+```{r categorical_summary}
+categorical_levels <- map_df(categorical_vars, ~{
+  v <- data_clas[[.x]]
+  tibble(
+    Variable = .x,
+    Modalites = paste(sort(unique(v)), collapse = ", "),
+    Nb_modalites = n_distinct(v)
+  )
+})
+
+kable(categorical_levels, caption = "Modalités des variables catégorielles")
+```
+
+```{r categorical_barplots}
+data_clas %>%
+  select(all_of(categorical_vars)) %>%
+  pivot_longer(cols = everything(), names_to = "Variable", values_to = "Valeur") %>%
+  ggplot(aes(x = factor(Valeur))) +
+  geom_bar(fill = "steelblue", alpha = 0.8) +
+  facet_wrap(~Variable, scales = "free_x") +
+  labs(
+    title = "Répartition des variables catégorielles",
+    x = "Modalité",
+    y = "Effectif"
+  ) +
+  theme_minimal()
+```
+
+## Corrélations entre variables et avec la cible
+
+```{r correlation_matrix}
+cor_matrix <- cor(data_clas[numeric_vars])
+ggcorrplot(
+  cor_matrix,
+  lab = TRUE,
+  lab_size = 1,
+  colors = c("blue", "white", "red"),
+  title = "Matrice de corrélation des variables numériques",
+  hc.order = TRUE
+) +
+  theme(
+    axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1, size = 6),
+    axis.text.y = element_text(size = 6)
+  )
+```
+
+```{r correlation_distribution}
+cor_values <- cor_matrix[upper.tri(cor_matrix, diag = FALSE)]
+hist(
+  cor_values,
+  main = "Distribution des corrélations (hors diagonale)",
+  xlab = "Corrélation",
+  col = "orange",
+  border = "white"
+)
+```
+
+```{r correlation_target}
+cor_with_y <- data_clas %>%
+  select(-all_of(target_var)) %>%
+  map_dbl(~cor(., data_clas[[target_var]])) %>%
+  data.frame(Variable = names(.), Correlation = .) %>%
+  arrange(desc(abs(Correlation)))
+
+top_cor <- head(cor_with_y, 10)
+kable(top_cor, digits = 3, caption = "Top 10 des variables les plus corrélées avec y")
+```
+
+```{r correlation_target_plot}
+cor_with_y %>%
+  mutate(
+    Variable = factor(Variable, levels = Variable[order(Correlation)]),
+    Correlation_positive = Correlation > 0
+  ) %>%
+  ggplot(aes(x = Variable, y = Correlation, fill = Correlation_positive)) +
+  geom_col(alpha = 0.7) +
+  scale_fill_manual(values = c(`TRUE` = "steelblue", `FALSE` = "red"), guide = "none") +
+  coord_flip() +
+  labs(
+    title = "Corrélation des variables explicatives avec y",
+    x = "Variables",
+    y = "Corrélation"
+  ) +
+  theme_minimal() +
+  theme(axis.text.y = element_text(size = 6))
+```
+
+## Relations avec la variable cible
