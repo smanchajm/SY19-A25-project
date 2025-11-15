@@ -123,6 +123,37 @@ for (var in numeric_vars) {
 par(op)
 ```
 
+Les variables numériques montrent une diversité de distributions, avec des formes uniformes et normales, centrées autour de différentes valeurs et ayant des étendues variées. Il pourra être utile d'effectuer une standardisation sur l'ensemble des variables numériques.
+
+```{r correlation_matrix}
+cor_matrix <- cor(data_clas[numeric_vars])
+ggcorrplot(
+  cor_matrix,
+  lab = TRUE,
+  lab_size = 1,
+  colors = c("blue", "white", "red"),
+  title = "Matrice de corrélation des variables numériques",
+  hc.order = TRUE
+) +
+  theme(
+    axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1, size = 6),
+    axis.text.y = element_text(size = 6)
+  )
+```
+
+```{r correlation_distribution}
+cor_values <- cor_matrix[upper.tri(cor_matrix, diag = FALSE)]
+hist(
+  cor_values,
+  main = "Distribution des corrélations (hors diagonale)",
+  xlab = "Corrélation",
+  col = "orange",
+  border = "white"
+)
+```
+
+Pas de corrélations fortes entre variables numériques, la plupart des coefficients sont proches de 0.
+
 ## Analyse des variables catégorielles
 
 ```{r categorical_summary}
@@ -212,4 +243,115 @@ cor_with_y %>%
   theme(axis.text.y = element_text(size = 6))
 ```
 
+Les corrélations entre les variables explicatives et la variable cible `y` sont très faibles. Les modèles linéaires seront probablement peu fiables.
+
+### Variables catégorielles
+
+```{r categorical_correlations}
+categorical_correlations <- map_df(categorical_vars, ~{
+  v <- data_clas[[.x]]
+  contingency_table <- table(v, data_clas[[target_var]])
+  chi2_test <- chisq.test(contingency_table)
+  tibble(
+    Variable = .x,
+    Statistique_Chi2 = chi2_test$statistic,
+    p_value = chi2_test$p.value,
+    H0_rejetee = ifelse(chi2_test$p.value < 0.05, "Yes", "No")
+  )
+})
+kable(categorical_correlations, digits = 3,
+      caption = "Tests du Chi2 entre variables catégorielles et y (H0 : indépendance; rejetée si p-value < 0.05)")
+```
+
 ## Relations avec la variable cible
+
+Dans cette section, on visualise plus finement la relation entre les variables explicatives et la variable cible `y`. Cela permet d'identifier les variables les plus discriminantes et de comprendre la séparation des classes.
+
+### Variables numériques vs y : boxplots
+
+On commence par examiner les variables numériques les plus corrélées à `y` à l'aide de boxplots par classe.
+
+```{r relations_boxplots}
+# Sélection de quelques variables numériques parmi les plus corrélées à y
+top_num_vars <- head(cor_with_y$Variable, 6)
+
+data_clas %>%
+  select(all_of(c("y", top_num_vars))) %>%
+  pivot_longer(cols = -y, names_to = "Variable", values_to = "Valeur") %>%
+  ggplot(aes(x = factor(y), y = Valeur, fill = factor(y))) +
+  geom_boxplot(outlier.size = 0.5, alpha = 0.7) +
+  facet_wrap(~ Variable, scales = "free_y") +
+  labs(
+    title = "Distribution des variables numériques les plus corrélées à y",
+    x = "Classe de y",
+    y = "Valeur",
+    fill = "Classe y"
+  ) +
+  theme_minimal()
+```
+
+Pas de séparation nette entre les classes.
+
+### Variables catégorielles vs y : barplots
+
+On illustre ensuite la relation entre toutes les variables catégorielles explicatives et `y` à l'aide de barplots en proportion.
+
+```{r relations_categorical}
+data_clas %>%
+  select(all_of(c("y", categorical_vars))) %>%
+  pivot_longer(cols = -y, names_to = "Variable", values_to = "Modalite") %>%
+  ggplot(aes(x = factor(Modalite), fill = factor(y))) +
+  geom_bar(position = "fill") +
+  facet_wrap(~ Variable, scales = "free_x") +
+  labs(
+    title = "Répartition de y selon les modalités des variables catégorielles",
+    x = "Modalité",
+    y = "Proportion",
+    fill = "Classe y"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 90, hjust = 1, size = 6))
+```
+
+La répartition des classes de `y` varie fortement selon les modalités des variables catégorielles.
+
+### Visualisation : PCA
+
+Enfin, on projette les variables numériques dans un espace de plus faible dimension à l'aide d'une ACP (PCA), puis on colore les points selon la classe de `y`.
+
+```{r relations_pca}
+pca_res <- prcomp(data_clas[numeric_vars], scale. = TRUE)
+
+pca_df <- data.frame(
+  PC1 = pca_res$x[, 1],
+  PC2 = pca_res$x[, 2],
+  y = factor(data_clas$y)
+)
+
+ggplot(pca_df, aes(x = PC1, y = PC2, color = y)) +
+  geom_point(alpha = 0.6) +
+  labs(
+    title = "Projection PCA des variables explicatives (PC1 vs PC2)",
+    x = "PC1",
+    y = "PC2",
+    color = "Classe y"
+  ) +
+  theme_minimal()
+```
+
+Pas de séparation nette entre les classes dans le premier plan PCA.
+
+### PCA: quantité d'information expliquée
+
+```{r pca_variance}
+explained_variance <- pca_res$sdev^2 / sum(pca_res$sdev^2)
+cum_variance <- cumsum(explained_variance)
+plot(cum_variance, type = "b", pch = 19, col = "blue",
+     xlab = "Nombre de composantes principales",
+     ylab = "Variance expliquée cumulée",
+     main = "Variance expliquée par les composantes principales")
+grid()
+abline(h = 0.8, col = "red", lty = 2)
+```
+
+On observe qu'environ 80% de la variance est expliquée par les 30 premières composantes principales.
