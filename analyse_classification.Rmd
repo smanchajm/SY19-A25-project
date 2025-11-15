@@ -184,34 +184,9 @@ data_clas %>%
   theme_minimal()
 ```
 
-## Corrélations entre variables et avec la cible
+## Corrélations entre variables et la cible
 
-```{r correlation_matrix}
-cor_matrix <- cor(data_clas[numeric_vars])
-ggcorrplot(
-  cor_matrix,
-  lab = TRUE,
-  lab_size = 1,
-  colors = c("blue", "white", "red"),
-  title = "Matrice de corrélation des variables numériques",
-  hc.order = TRUE
-) +
-  theme(
-    axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1, size = 6),
-    axis.text.y = element_text(size = 6)
-  )
-```
-
-```{r correlation_distribution}
-cor_values <- cor_matrix[upper.tri(cor_matrix, diag = FALSE)]
-hist(
-  cor_values,
-  main = "Distribution des corrélations (hors diagonale)",
-  xlab = "Corrélation",
-  col = "orange",
-  border = "white"
-)
-```
+### Variables numériques
 
 ```{r correlation_target}
 cor_with_y <- data_clas %>%
