@@ -1,0 +1,235 @@
+---
+title: "Modélisation - Classification"
+output:
+  pdf_document: default
+  html_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+set.seed(2025) # Pour la reproductibilité
+```
+
+# Introduction
+
+Ce document présente la phase de modélisation pour le problème de classification. Suite à l'analyse exploratoire, nous avons identifié plusieurs points d'attention :
+
+1.  **Déséquilibre des classes** : La classe 1 est sous-représentée par rapport aux classes 2 et 3 (répartion approximative: 20%/40%/40%).
+2.  **Variables mixtes** : Présence de variables numériques et catégorielles.
+3.  **Dimensionnalité** : 50 variables explicatives.
+4.  **Non-linéarité** : Relations potentiellement non-linéaires entre variables explicatives et la cible.
+
+Un modèle qui classe chaque observation dans la classe majoritaire (classe 2 ou 3) obtiendrait une accuracy d'environ 40%. Nous cherchons donc à dépasser ce seuil naïf.
+
+Nous allons comparer plusieurs algorithmes d'apprentissage supervisé en utilisant une validation croisée.
+
+# Chargement des données et packages
+
+```{r libraries}
+library(caret)
+library(tidyverse)
+library(glmnet)
+library(randomForest)
+library(kernlab) # Pour SVM
+```
+
+```{r load_data}
+# Chargement des données
+data_path <- "data/simulated_data/TP5_a25_clas_app.txt"
+data_clas <- read.table(data_path, header = TRUE, sep = " ", quote = "\"")
+
+cat("Dimensions initiales :", dim(data_clas)[1], "observations,", dim(data_clas)[2], "variables.\n")
+```
+
+# Préparation des données
+
+Comme identifié lors de l'analyse exploratoire, les variables `X46` à `X50` sont catégorielles et doivent être traitées comme telles. La variable cible `y` doit également être convertie en facteur.
+
+```{r preprocessing}
+# Conversion des variables catégorielles
+vars_categorical <- c("X46", "X47", "X48", "X49", "X50")
+target_var <- "y"
+
+# Conversion explicite en facteurs
+data_clas[vars_categorical] <- lapply(data_clas[vars_categorical], as.factor)
+data_clas[[target_var]] <- as.factor(data_clas[[target_var]])
+
+# Correction des niveaux de la cible pour caret (Sinon bug, car requis pour classProbs)
+# Transforme "1", "2", "3" en "X1", "X2", "X3" pour éviter des erreurs techniques
+levels(data_clas[[target_var]]) <- make.names(levels(data_clas[[target_var]]))
+
+str(data_clas[, c(vars_categorical, target_var)])
+```
+
+# Protocole de Validation
+
+Pour évaluer nos modèles de manière robuste, nous utilisons une **K-Fold Cross-Validation** (K=5).
+De plus nous choisissons d'enrichir les données d'entraînement à chaque pli avec la méthode SMOTE pour compenser le déséquilibre des classes. La méthode SMOTE (Synthetic Minority Over-sampling Technique) consiste à générer, par interpolation, des exemples synthétiques de la classe minoritaire pour équilibrer le jeu de données d'entraînement.
+
+```{r train_control}
+train_control <- trainControl(
+  method = "cv",          # Cross-validation
+  number = 5,             # 5 Folds
+  savePredictions = "final",
+  classProbs = TRUE,      # Probabilités requises pour certaines métriques
+  sampling = "smote",     # Gestion du déséquilibre
+)
+
+metric_eval <- "Accuracy" # On choisit de minimiser l'erreur de classification
+```
+
+# Entraînement des Modèles
+
+Nous allons tester 5 familles d'algorithmes aux propriétés différentes :
+1.  **Elastic Net** : Modèle linéaire régularisé (compromis Ridge/Lasso).
+2.  **LDA** : Analyse Discriminante Linéaire.
+3.  **KNN** : K-Plus Proches Voisins (non-paramétrique).
+4.  **SVM Radial** : Support Vector Machine avec noyau non-linéaire.
+5.  **Random Forest** : Méthode ensembliste (arbres de décision).
+
+```{r models_training}
+cat("--- Démarrage de l'entraînement ---\n")
+
+# --- Modèle 1 : Elastic Net ---
+set.seed(2025)
+fit_glmnet <- train(
+  y ~ ., data = data_clas,
+  method = "glmnet",
+  trControl = train_control,
+  metric = metric_eval,
+  preProcess = c("center", "scale"),
+  tuneLength = 10 # 10 valeurs de lambda, et 10 valeurs d'alpha testées (en tout 100 combinaisons)
+)
+
+# --- Modèle 2 : LDA ---
+set.seed(2025)
+fit_lda <- train(
+  y ~ ., data = data_clas,
+  method = "lda",
+  trControl = train_control,
+  metric = metric_eval,
+  preProcess = c("center", "scale")
+)
+
+# --- Modèle 3 : KNN ---
+set.seed(2025)
+fit_knn <- train(
+  y ~ ., data = data_clas,
+  method = "knn",
+  trControl = train_control,
+  metric = metric_eval,
+  preProcess = c("center", "scale"),
+  tuneLength = 10 # Teste 10 valeurs de K
+)
+
+# --- Modèle 4 : SVM Radial ---
+set.seed(2025)
+fit_svm <- train(
+  y ~ ., data = data_clas,
+  method = "svmRadial",
+  trControl = train_control,
+  metric = metric_eval,
+  preProcess = c("center", "scale"),
+  tuneLength = 5 # 5 valeurs de C et 5 valeurs de sigma testées
+)
+
+# --- Modèle 5 : Random Forest ---
+set.seed(2025)
+fit_rf <- train(
+  y ~ ., data = data_clas,
+  method = "rf",
+  trControl = train_control,
+  metric = metric_eval,
+  tuneLength = 5 # Teste 5 valeurs de mtry (nombre de variables par split)
+)
+```
+
+# Comparaison des Résultats
+
+Nous comparons les distributions des performances (Accuracy) sur les différents plis de validation croisée.
+
+```{r model_comparison}
+results <- resamples(list(
+  ENet = fit_glmnet,
+  LDA = fit_lda,
+  KNN = fit_knn,
+  SVM = fit_svm,
+  RF = fit_rf
+))
+
+# Résumé textuel
+print(summary(results)$statistics$Accuracy)
+
+# Visualisation graphique
+bwplot(results, metric = "Accuracy", main = "Comparaison des Modèles (Accuracy)")
+```
+
+```{r best_model_selection}
+# Sélection automatique du meilleur modèle basé sur l'Accuracy moyenne
+best_model_name <- results$models[which.max(summary(results)$statistics$Accuracy[, "Mean"])]
+cat("Le modèle le plus performant (selon Accuracy) est :", best_model_name, "\n")
+```
+
+# Analyse du Meilleur Modèle
+
+Nous approfondissons l'analyse du modèle gagnant en examinant ses hyperparamètres optimaux et sa matrice de confusion.
+
+```{r best_model_details}
+# Récupération de l'objet modèle correspondant
+best_model <- switch(best_model_name,
+  ENet = fit_glmnet,
+  LDA = fit_lda,
+  KNN = fit_knn,
+  SVM = fit_svm,
+  RF = fit_rf
+)
+
+# Affichage des meilleurs hyperparamètres
+cat("Hyperparamètres optimaux :\n")
+print(best_model$bestTune)
+```
+
+## Matrice de Confusion
+
+La matrice de confusion ci-dessous est calculée sur les prédictions agrégées de la validation croisée (pour les meilleurs hyperparamètres). Elle nous permet de voir si le modèle confond certaines classes spécifiques.
+
+```{r confusion_matrix}
+# Extraction des prédictions du meilleur modèle
+preds_best_model <- best_model$pred
+best_params <- best_model$bestTune
+
+# Filtrage pour ne garder que les prédictions issues des meilleurs hyperparamètres
+# (caret stocke parfois toutes les tentatives de tuning)
+preds_best_model_filtered <- subset(
+  preds_best_model,
+  as.data.frame(best_params, stringsAsFactors = FALSE) ==
+    preds_best_model[, names(best_params)]
+)
+
+# Calcul de la matrice
+conf_matrix_best <- confusionMatrix(preds_best_model_filtered$pred, preds_best_model_filtered$obs)
+print(conf_matrix_best)
+```
+
+```{r confusion_matrix_plot}
+# Visualisation de la matrice de confusion
+cm_table_best <- as.data.frame(conf_matrix_best$table)
+cm_table_best$Prediction <- factor(cm_table_best$Prediction, levels = rev(levels(cm_table_best$Prediction)))
+
+ggplot(cm_table_best, aes(x = Reference, y = Prediction, fill = Freq)) +
+  geom_tile() +
+  geom_text(aes(label = Freq), color = "white", size = 5) +
+  scale_fill_gradient(low = "gray90", high = "steelblue") +
+  labs(
+    title = paste("Matrice de Confusion -", best_model_name),
+    subtitle = "Basée sur la validation croisée (avec SMOTE)",
+    x = "Classe Réelle (Reference)",
+    y = "Classe Prédite"
+  ) +
+  theme_minimal()
+```
+
+# Conclusion
+
+Cette phase de modélisation a permis de mettre en compétition plusieurs approches.
+La validation croisée a mis en évidence le modèle Random Forest comme le plus performant en termes d'accuracy, tout en gérant efficacement le déséquilibre des classes grâce à l'échantillonnage SMOTE. Les résultats suggèrent que des modèles non linéaires sont mieux adaptés à ce type de données complexes.
