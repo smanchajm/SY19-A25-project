@@ -8,6 +8,8 @@ CLAUDE.md
 .RData
 .Ruserdata
 *.Rproj
+regression_submission.RData
+classification_submission.RData
 
 # R Markdown outputs
 *.html

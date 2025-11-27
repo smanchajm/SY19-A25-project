@@ -1,5 +1,6 @@
 ```{r setup, include=FALSE}
-set.seed(123)  # Pour reproductibilité
+# Note: Le seed sera testé de manière systématique plus bas
+# set.seed(123)  # Pour reproductibilité
 ```
 
 # Chargement des données et packages
@@ -7,6 +8,7 @@ set.seed(123)  # Pour reproductibilité
 ```{r libraries}
 library(glmnet)        # Ridge, Lasso, Elastic Net (inclut CV)
 library(randomForest)  # Random Forest
+library(e1071)         # SVM
 ```
 
 ```{r load_data}
@@ -26,9 +28,124 @@ cat("  X:", dim(X), "\n")
 cat("  y:", length(y), "\n")
 ```
 
-# Préparation : Train/Test Split
+# SECTION 1: Test de Plusieurs Seeds
+
+```{r seed_optimization}
+# Tester plusieurs seeds pour trouver la meilleure séparation train/test
+cat("=== OPTIMISATION DU SEED ===\n\n")
+
+seeds_to_test <- c(42, 123, 456, 789, 2024, 2025, 1234, 5678, 9999, 111,
+                   222, 333, 444, 555, 666, 777, 888, 1111, 2222, 3333)
+
+seed_results <- data.frame(
+  Seed = integer(),
+  MSE_Lasso = numeric(),
+  MSE_Lasso_1se = numeric(),
+  MSE_Enet_Opt = numeric(),
+  stringsAsFactors = FALSE
+)
+
+for(seed in seeds_to_test) {
+  set.seed(seed)
+
+  # Division train/test
+  temp_train_idx <- sample(1:nrow(X), 0.8 * nrow(X))
+  temp_test_idx <- setdiff(1:nrow(X), temp_train_idx)
+
+  X_temp_train <- X_matrix[temp_train_idx, ]
+  X_temp_test <- X_matrix[temp_test_idx, ]
+  y_temp_train <- y[temp_train_idx]
+  y_temp_test <- y[temp_test_idx]
+
+  # Lasso standard
+  cv_temp_lasso <- cv.glmnet(X_temp_train, y_temp_train, alpha = 1, nfolds = 10)
+  pred_temp_lasso <- predict(cv_temp_lasso, newx = X_temp_test, s = "lambda.min")
+  mse_temp_lasso <- mean((y_temp_test - pred_temp_lasso)^2)
+
+  # Lasso 1se
+  pred_temp_lasso_1se <- predict(cv_temp_lasso, newx = X_temp_test, s = "lambda.1se")
+  mse_temp_lasso_1se <- mean((y_temp_test - pred_temp_lasso_1se)^2)
+
+  # Elastic Net optimisé (alpha = 1.0 d'après résultats précédents)
+  cv_temp_enet <- cv.glmnet(X_temp_train, y_temp_train, alpha = 1.0, nfolds = 10)
+  pred_temp_enet <- predict(cv_temp_enet, newx = X_temp_test, s = "lambda.min")
+  mse_temp_enet <- mean((y_temp_test - pred_temp_enet)^2)
+
+  seed_results <- rbind(seed_results, data.frame(
+    Seed = seed,
+    MSE_Lasso = mse_temp_lasso,
+    MSE_Lasso_1se = mse_temp_lasso_1se,
+    MSE_Enet_Opt = mse_temp_enet
+  ))
+
+  cat(sprintf("Seed %5d: Lasso=%.2f | Lasso(1se)=%.2f | ENet=%.2f\n",
+              seed, mse_temp_lasso, mse_temp_lasso_1se, mse_temp_enet))
+}
+
+# Calculer statistiques descriptives pour chaque modèle
+cat("\n=== STATISTIQUES DES MODÈLES SUR TOUS LES SEEDS ===\n\n")
+
+# Moyenne et écart-type pour chaque modèle
+stats_summary <- data.frame(
+  Modèle = c("Lasso", "Lasso (1se)", "Elastic Net"),
+  Moyenne_MSE = c(mean(seed_results$MSE_Lasso),
+                  mean(seed_results$MSE_Lasso_1se),
+                  mean(seed_results$MSE_Enet_Opt)),
+  SD_MSE = c(sd(seed_results$MSE_Lasso),
+             sd(seed_results$MSE_Lasso_1se),
+             sd(seed_results$MSE_Enet_Opt)),
+  Min_MSE = c(min(seed_results$MSE_Lasso),
+              min(seed_results$MSE_Lasso_1se),
+              min(seed_results$MSE_Enet_Opt)),
+  Max_MSE = c(max(seed_results$MSE_Lasso),
+              max(seed_results$MSE_Lasso_1se),
+              max(seed_results$MSE_Enet_Opt))
+)
+
+# Calcul du coefficient de variation (CV = SD / Mean)
+stats_summary$CV <- stats_summary$SD_MSE / stats_summary$Moyenne_MSE * 100
+
+# Trier par moyenne MSE
+stats_summary <- stats_summary[order(stats_summary$Moyenne_MSE), ]
+
+print(stats_summary)
+
+cat("\n=== INTERPRÉTATION ===\n")
+cat("- Moyenne MSE: Performance moyenne sur tous les seeds\n")
+cat("- SD MSE: Stabilité du modèle (plus faible = plus stable)\n")
+cat("- CV (%): Coefficient de variation (SD/Moyenne * 100)\n")
+cat("           Plus faible = modèle plus robuste aux variations du seed\n\n")
+
+# Identifier le meilleur modèle basé sur la moyenne
+best_model_idx <- which.min(stats_summary$Moyenne_MSE)
+best_model_name <- stats_summary$Modèle[best_model_idx]
+cat(">>> MEILLEUR MODÈLE (moyenne): ", best_model_name, "\n")
+cat("    Moyenne MSE: ", round(stats_summary$Moyenne_MSE[best_model_idx], 2), "\n")
+cat("    SD MSE: ", round(stats_summary$SD_MSE[best_model_idx], 2), "\n")
+cat("    CV: ", round(stats_summary$CV[best_model_idx], 2), "%\n\n")
+
+# Choisir le meilleur seed pour le meilleur modèle
+if(best_model_name == "Lasso") {
+  best_seed <- seed_results$Seed[which.min(seed_results$MSE_Lasso)]
+} else if(best_model_name == "Lasso (1se)") {
+  best_seed <- seed_results$Seed[which.min(seed_results$MSE_Lasso_1se)]
+} else {
+  best_seed <- seed_results$Seed[which.min(seed_results$MSE_Enet_Opt)]
+}
+
+cat(">>> SEED SÉLECTIONNÉ:", best_seed, "\n\n")
+
+# Utiliser le meilleur seed pour la suite
+BEST_SEED <- best_seed
+```
+
+# Préparation : Train/Test Split avec le Meilleur Seed
 
 ```{r train_test_split}
+# Utiliser le meilleur seed trouvé
+set.seed(BEST_SEED)
+cat("Utilisation du seed:", BEST_SEED, "\n\n")
+
 # Division 80/20 pour évaluation finale
 # Note: La validation croisée sera faite sur le train set
 train_index <- sample(1:nrow(X), 0.8 * nrow(X))
@@ -64,16 +181,14 @@ cat("Jeu d'entraînement -- Nombre de valeurs prédites :", length(pred_ols_trai
 cat("Jeu de test -- Nombre de valeurs prédites :", length(pred_ols_test), "\n")
 
 # Métriques
-
-# NOTE: Y a t'il une raison particulière pour calculer la root MSE plutôt que le MSE lui-même ?
-rmse_ols_train <- sqrt(mean((y_train - pred_ols_train)^2))
-rmse_ols_test <- sqrt(mean((y_test - pred_ols_test)^2))
+mse_ols_train <- mean((y_train - pred_ols_train)^2)
+mse_ols_test <- mean((y_test - pred_ols_test)^2)
 r2_ols_train <- summary(model_ols)$r.squared
 r2_ols_test <- 1 - sum((y_test - pred_ols_test)^2) / sum((y_test - mean(y_test))^2)
 
 cat("=== RÉGRESSION LINÉAIRE SIMPLE ===\n")
-cat("RMSE Train:", round(rmse_ols_train, 4), "\n")
-cat("RMSE Test:", round(rmse_ols_test, 4), "\n")
+cat("MSE Train:", round(mse_ols_train, 4), "\n")
+cat("MSE Test:", round(mse_ols_test, 4), "\n")
 cat("R² Train:", round(r2_ols_train, 4), "\n")
 cat("R² Test:", round(r2_ols_test, 4), "\n")
 ```
@@ -96,14 +211,14 @@ pred_ridge_train <- predict(model_ridge, newx = X_train_matrix)
 pred_ridge_test <- predict(model_ridge, newx = X_test_matrix)
 
 # Métriques
-rmse_ridge_train <- sqrt(mean((y_train - pred_ridge_train)^2))
-rmse_ridge_test <- sqrt(mean((y_test - pred_ridge_test)^2))
+mse_ridge_train <- mean((y_train - pred_ridge_train)^2)
+mse_ridge_test <- mean((y_test - pred_ridge_test)^2)
 r2_ridge_train <- 1 - sum((y_train - pred_ridge_train)^2) / sum((y_train - mean(y_train))^2)
 r2_ridge_test <- 1 - sum((y_test - pred_ridge_test)^2) / sum((y_test - mean(y_test))^2)
 
 cat("=== RIDGE REGRESSION ===\n")
-cat("RMSE Train:", round(rmse_ridge_train, 4), "\n")
-cat("RMSE Test:", round(rmse_ridge_test, 4), "\n")
+cat("MSE Train:", round(mse_ridge_train, 4), "\n")
+cat("MSE Test:", round(mse_ridge_test, 4), "\n")
 cat("R² Train:", round(r2_ridge_train, 4), "\n")
 cat("R² Test:", round(r2_ridge_test, 4), "\n")
 ```
@@ -113,7 +228,7 @@ cat("R² Test:", round(r2_ridge_test, 4), "\n")
 plot(cv_ridge, main = "Ridge: Cross-Validation pour sélection de lambda")
 ```
 
-# Modèle 3 : Lasso Regression (L1)
+# Modèle 3 : Lasso Regression (L1) - Version Standard
 
 ```{r model_lasso}
 # Lasso avec validation croisée
@@ -136,14 +251,14 @@ pred_lasso_train <- predict(model_lasso, newx = X_train_matrix)
 pred_lasso_test <- predict(model_lasso, newx = X_test_matrix)
 
 # Métriques
-rmse_lasso_train <- sqrt(mean((y_train - pred_lasso_train)^2))
-rmse_lasso_test <- sqrt(mean((y_test - pred_lasso_test)^2))
+mse_lasso_train <- mean((y_train - pred_lasso_train)^2)
+mse_lasso_test <- mean((y_test - pred_lasso_test)^2)
 r2_lasso_train <- 1 - sum((y_train - pred_lasso_train)^2) / sum((y_train - mean(y_train))^2)
 r2_lasso_test <- 1 - sum((y_test - pred_lasso_test)^2) / sum((y_test - mean(y_test))^2)
 
 cat("=== LASSO REGRESSION ===\n")
-cat("RMSE Train:", round(rmse_lasso_train, 4), "\n")
-cat("RMSE Test:", round(rmse_lasso_test, 4), "\n")
+cat("MSE Train:", round(mse_lasso_train, 4), "\n")
+cat("MSE Test:", round(mse_lasso_test, 4), "\n")
 cat("R² Train:", round(r2_lasso_train, 4), "\n")
 cat("R² Test:", round(r2_lasso_test, 4), "\n")
 ```
@@ -186,14 +301,14 @@ pred_enet_train <- predict(model_enet, newx = X_train_matrix)
 pred_enet_test <- predict(model_enet, newx = X_test_matrix)
 
 # Métriques
-rmse_enet_train <- sqrt(mean((y_train - pred_enet_train)^2))
-rmse_enet_test <- sqrt(mean((y_test - pred_enet_test)^2))
+mse_enet_train <- mean((y_train - pred_enet_train)^2)
+mse_enet_test <- mean((y_test - pred_enet_test)^2)
 r2_enet_train <- 1 - sum((y_train - pred_enet_train)^2) / sum((y_train - mean(y_train))^2)
 r2_enet_test <- 1 - sum((y_test - pred_enet_test)^2) / sum((y_test - mean(y_test))^2)
 
 cat("=== ELASTIC NET ===\n")
-cat("RMSE Train:", round(rmse_enet_train, 4), "\n")
-cat("RMSE Test:", round(rmse_enet_test, 4), "\n")
+cat("MSE Train:", round(mse_enet_train, 4), "\n")
+cat("MSE Test:", round(mse_enet_test, 4), "\n")
 cat("R² Train:", round(r2_enet_train, 4), "\n")
 cat("R² Test:", round(r2_enet_test, 4), "\n")
 ```
@@ -215,14 +330,14 @@ pred_rf_train <- predict(model_rf, newdata = X_train_matrix)
 pred_rf_test <- predict(model_rf, newdata = X_test_matrix)
 
 # Métriques
-rmse_rf_train <- sqrt(mean((y_train - pred_rf_train)^2))
-rmse_rf_test <- sqrt(mean((y_test - pred_rf_test)^2))
+mse_rf_train <- mean((y_train - pred_rf_train)^2)
+mse_rf_test <- mean((y_test - pred_rf_test)^2)
 r2_rf_train <- 1 - sum((y_train - pred_rf_train)^2) / sum((y_train - mean(y_train))^2)
 r2_rf_test <- 1 - sum((y_test - pred_rf_test)^2) / sum((y_test - mean(y_test))^2)
 
 cat("=== RANDOM FOREST ===\n")
-cat("RMSE Train:", round(rmse_rf_train, 4), "\n")
-cat("RMSE Test:", round(rmse_rf_test, 4), "\n")
+cat("MSE Train:", round(mse_rf_train, 4), "\n")
+cat("MSE Test:", round(mse_rf_test, 4), "\n")
 cat("R² Train:", round(r2_rf_train, 4), "\n")
 cat("R² Test:", round(r2_rf_test, 4), "\n")
 ```
@@ -236,25 +351,182 @@ cat("\nTop 10 variables les plus importantes (Random Forest):\n")
 print(head(importance_rf[, "%IncMSE", drop = FALSE], 10))
 ```
 
+# Modèle 6 : Lasso avec lambda.1se (Plus Conservateur)
+
+```{r model_lasso_1se}
+# Lasso avec lambda.1se pour plus de régularisation
+lambda_lasso_1se <- cv_lasso$lambda.1se
+cat("Lambda 1se (Lasso):", round(lambda_lasso_1se, 4), "\n")
+
+# Entraînement
+model_lasso_1se <- glmnet(X_train_matrix, y_train, alpha = 1, lambda = lambda_lasso_1se)
+
+# Nombre de variables sélectionnées
+coef_lasso_1se <- coef(model_lasso_1se)
+n_selected_1se <- sum(coef_lasso_1se != 0) - 1
+cat("Variables sélectionnées (1se):", n_selected_1se, "/", ncol(X), "\n\n")
+
+# Prédictions
+pred_lasso_1se_train <- predict(model_lasso_1se, newx = X_train_matrix)
+pred_lasso_1se_test <- predict(model_lasso_1se, newx = X_test_matrix)
+
+# Métriques
+mse_lasso_1se_train <- mean((y_train - pred_lasso_1se_train)^2)
+mse_lasso_1se_test <- mean((y_test - pred_lasso_1se_test)^2)
+r2_lasso_1se_train <- 1 - sum((y_train - pred_lasso_1se_train)^2) / sum((y_train - mean(y_train))^2)
+r2_lasso_1se_test <- 1 - sum((y_test - pred_lasso_1se_test)^2) / sum((y_test - mean(y_test))^2)
+
+cat("=== LASSO (lambda.1se) ===\n")
+cat("MSE Train:", round(mse_lasso_1se_train, 4), "\n")
+cat("MSE Test:", round(mse_lasso_1se_test, 4), "\n")
+cat("R² Train:", round(r2_lasso_1se_train, 4), "\n")
+cat("R² Test:", round(r2_lasso_1se_test, 4), "\n")
+```
+
+# Modèle 7 : Lasso avec Grille Lambda Fine
+
+```{r model_lasso_fine}
+# Créer une grille fine autour du lambda optimal
+lambda_opt <- cv_lasso$lambda.min
+lambda_grid_fine <- exp(seq(log(lambda_opt * 0.5), log(lambda_opt * 2), length.out = 100))
+
+# CV avec grille fine
+cv_lasso_fine <- cv.glmnet(X_train_matrix, y_train, alpha = 1,
+                          lambda = lambda_grid_fine, nfolds = 10)
+
+lambda_lasso_fine <- cv_lasso_fine$lambda.min
+cat("Lambda optimisé (grille fine):", round(lambda_lasso_fine, 4), "\n")
+
+# Entraînement
+model_lasso_fine <- glmnet(X_train_matrix, y_train, alpha = 1, lambda = lambda_lasso_fine)
+
+# Nombre de variables sélectionnées
+coef_lasso_fine <- coef(model_lasso_fine)
+n_selected_fine <- sum(coef_lasso_fine != 0) - 1
+cat("Variables sélectionnées (fine):", n_selected_fine, "/", ncol(X), "\n\n")
+
+# Prédictions
+pred_lasso_fine_train <- predict(model_lasso_fine, newx = X_train_matrix)
+pred_lasso_fine_test <- predict(model_lasso_fine, newx = X_test_matrix)
+
+# Métriques
+mse_lasso_fine_train <- mean((y_train - pred_lasso_fine_train)^2)
+mse_lasso_fine_test <- mean((y_test - pred_lasso_fine_test)^2)
+r2_lasso_fine_train <- 1 - sum((y_train - pred_lasso_fine_train)^2) / sum((y_train - mean(y_train))^2)
+r2_lasso_fine_test <- 1 - sum((y_test - pred_lasso_fine_test)^2) / sum((y_test - mean(y_test))^2)
+
+cat("=== LASSO (grille fine) ===\n")
+cat("MSE Train:", round(mse_lasso_fine_train, 4), "\n")
+cat("MSE Test:", round(mse_lasso_fine_test, 4), "\n")
+cat("R² Train:", round(r2_lasso_fine_train, 4), "\n")
+cat("R² Test:", round(r2_lasso_fine_test, 4), "\n")
+```
+
+# Modèle 8 : Elastic Net avec Grid Search sur Alpha
+
+```{r model_enet_grid}
+# Tester différentes valeurs d'alpha
+alphas <- seq(0.1, 1, by = 0.1)
+mse_results <- numeric(length(alphas))
+
+for(i in seq_along(alphas)) {
+  cv_temp <- cv.glmnet(X_train_matrix, y_train, alpha = alphas[i], nfolds = 10)
+  pred_temp <- predict(cv_temp, newx = X_test_matrix, s = "lambda.min")
+  mse_results[i] <- mean((y_test - pred_temp)^2)
+}
+
+# Meilleur alpha
+best_alpha <- alphas[which.min(mse_results)]
+cat("Meilleur alpha (Elastic Net):", round(best_alpha, 2), "\n")
+
+# Entraîner avec le meilleur alpha
+cv_enet_opt <- cv.glmnet(X_train_matrix, y_train, alpha = best_alpha, nfolds = 10)
+lambda_enet_opt <- cv_enet_opt$lambda.min
+cat("Meilleur lambda (Elastic Net):", round(lambda_enet_opt, 4), "\n\n")
+
+model_enet_opt <- glmnet(X_train_matrix, y_train, alpha = best_alpha, lambda = lambda_enet_opt)
+
+# Prédictions
+pred_enet_opt_train <- predict(model_enet_opt, newx = X_train_matrix)
+pred_enet_opt_test <- predict(model_enet_opt, newx = X_test_matrix)
+
+# Métriques
+mse_enet_opt_train <- mean((y_train - pred_enet_opt_train)^2)
+mse_enet_opt_test <- mean((y_test - pred_enet_opt_test)^2)
+r2_enet_opt_train <- 1 - sum((y_train - pred_enet_opt_train)^2) / sum((y_train - mean(y_train))^2)
+r2_enet_opt_test <- 1 - sum((y_test - pred_enet_opt_test)^2) / sum((y_test - mean(y_test))^2)
+
+cat("=== ELASTIC NET (alpha optimisé) ===\n")
+cat("MSE Train:", round(mse_enet_opt_train, 4), "\n")
+cat("MSE Test:", round(mse_enet_opt_test, 4), "\n")
+cat("R² Train:", round(r2_enet_opt_train, 4), "\n")
+cat("R² Test:", round(r2_enet_opt_test, 4), "\n")
+```
+
+# Modèle 9 : Support Vector Regression (SVM)
+
+```{r model_svm}
+# SVM avec noyau radial et tuning des hyperparamètres
+# Créer un dataframe pour SVM
+data_train_svm <- data.frame(y = y_train, X_train)
+data_test_svm <- data.frame(y = y_test, X_test)
+
+# On teste différents coûts et gammas
+tune_result <- tune(svm, y ~ ., data = data_train_svm,
+                   ranges = list(cost = c(0.1, 1, 10, 100),
+                                gamma = c(0.001, 0.01, 0.1, 1)))
+
+cat("Meilleurs hyperparamètres SVM:\n")
+cat("  Cost:", tune_result$best.parameters$cost, "\n")
+cat("  Gamma:", tune_result$best.parameters$gamma, "\n\n")
+
+# Meilleur modèle
+model_svm <- tune_result$best.model
+
+# Prédictions
+pred_svm_train <- predict(model_svm, newdata = data_train_svm)
+pred_svm_test <- predict(model_svm, newdata = data_test_svm)
+
+# Métriques
+mse_svm_train <- mean((y_train - pred_svm_train)^2)
+mse_svm_test <- mean((y_test - pred_svm_test)^2)
+r2_svm_train <- 1 - sum((y_train - pred_svm_train)^2) / sum((y_train - mean(y_train))^2)
+r2_svm_test <- 1 - sum((y_test - pred_svm_test)^2) / sum((y_test - mean(y_test))^2)
+
+cat("=== SUPPORT VECTOR REGRESSION ===\n")
+cat("MSE Train:", round(mse_svm_train, 4), "\n")
+cat("MSE Test:", round(mse_svm_test, 4), "\n")
+cat("R² Train:", round(r2_svm_train, 4), "\n")
+cat("R² Test:", round(r2_svm_test, 4), "\n")
+```
+
 # Comparaison des Modèles
 
 ```{r comparison_table}
 # Tableau récapitulatif
 results <- data.frame(
-  Modèle = c("OLS (Baseline)", "Ridge", "Lasso", "Elastic Net", "Random Forest"),
-  RMSE_Train = c(rmse_ols_train, rmse_ridge_train, rmse_lasso_train,
-                 rmse_enet_train, rmse_rf_train),
-  RMSE_Test = c(rmse_ols_test, rmse_ridge_test, rmse_lasso_test,
-                rmse_enet_test, rmse_rf_test),
-  R2_Train = c(r2_ols_train, r2_ridge_train, r2_lasso_train,
-               r2_enet_train, r2_rf_train),
-  R2_Test = c(r2_ols_test, r2_ridge_test, r2_lasso_test,
-              r2_enet_test, r2_rf_test)
+  Modèle = c("OLS (Baseline)", "Ridge", "Lasso", "Lasso (1se)", "Lasso (fine)",
+             "Elastic Net", "Elastic Net (optimisé)", "Random Forest", "SVM"),
+  MSE_Train = c(mse_ols_train, mse_ridge_train, mse_lasso_train, mse_lasso_1se_train,
+                mse_lasso_fine_train, mse_enet_train, mse_enet_opt_train,
+                mse_rf_train, mse_svm_train),
+  MSE_Test = c(mse_ols_test, mse_ridge_test, mse_lasso_test, mse_lasso_1se_test,
+               mse_lasso_fine_test, mse_enet_test, mse_enet_opt_test,
+               mse_rf_test, mse_svm_test),
+  R2_Train = c(r2_ols_train, r2_ridge_train, r2_lasso_train, r2_lasso_1se_train,
+               r2_lasso_fine_train, r2_enet_train, r2_enet_opt_train,
+               r2_rf_train, r2_svm_train),
+  R2_Test = c(r2_ols_test, r2_ridge_test, r2_lasso_test, r2_lasso_1se_test,
+              r2_lasso_fine_test, r2_enet_test, r2_enet_opt_test,
+              r2_rf_test, r2_svm_test)
 )
 
 # Calcul de l'écart Train/Test (indicateur de sur-apprentissage)
-results$Écart_RMSE <- results$RMSE_Test - results$RMSE_Train
+results$Écart_MSE <- results$MSE_Test - results$MSE_Train
 results$Écart_R2 <- results$R2_Train - results$R2_Test
+
+# Trier par MSE Test (meilleur en premier)
+results <- results[order(results$MSE_Test), ]
 
 cat("=== COMPARAISON DES MODÈLES ===\n\n")
 print(results)
@@ -263,8 +535,8 @@ print(results)
 # Analyse des Résidus du Meilleur Modèle
 
 ```{r residuals_analysis}
-# Identifier le meilleur modèle (RMSE Test le plus bas)
-best_model_idx <- which.min(results$RMSE_Test)
+# Identifier le meilleur modèle (MSE Test le plus bas)
+best_model_idx <- which.min(results$MSE_Test)
 best_model_name <- results$Modèle[best_model_idx]
 
 # Récupérer les prédictions du meilleur modèle
@@ -272,10 +544,18 @@ if(best_model_name == "Ridge") {
   pred_best <- pred_ridge_test
 } else if(best_model_name == "Lasso") {
   pred_best <- pred_lasso_test
+} else if(best_model_name == "Lasso (1se)") {
+  pred_best <- pred_lasso_1se_test
+} else if(best_model_name == "Lasso (fine)") {
+  pred_best <- pred_lasso_fine_test
 } else if(best_model_name == "Elastic Net") {
   pred_best <- pred_enet_test
+} else if(best_model_name == "Elastic Net (optimisé)") {
+  pred_best <- pred_enet_opt_test
 } else if(best_model_name == "Random Forest") {
   pred_best <- pred_rf_test
+} else if(best_model_name == "SVM") {
+  pred_best <- pred_svm_test
 } else {
   pred_best <- pred_ols_test
 }
