@@ -1,0 +1,31 @@
+---
+title: "analyse_PCOS"
+output: html_document
+output: pdf_document
+---
+# Analyse
+Analyse exploratoire sur la dataset PCOS L’objectif est d’explorer les variables disponibles, comprendre leurs relations et dégager des pistes d’analyse ou de modélisation adaptées aux données observées.
+
+# Aperçu général du jeu de données
+
+En parcourant les données, on remarque qu’il s'agit principalement de variables cliniques et biologiques en lien avec l’infertilité.
+Le dataset n’est pas très large en termes de nombre de colonnes, mais les variables couvrent des dimensions assez différentes (âge, mesures hormonales, paramètres physiques…).
+Rien d'excessivement “haute dimension”, mais suffisamment de diversité pour nécessiter un minimum d’organisation dans l’analyse.
+On note aussi plusieurs types d’échelles, ce qui laisse penser qu’une normalisation ou standardisation pourra être utile si l’on passe à la modélisation.
+
+# Analyse Y
+
+La variable cible présente une distribution assez typique des données cliniques :
+on observe un déséquilibre notable entre les deux niveaux (cas vs non-cas).
+
+# Variables X
+
+les variables hormonales présentent des liens modérés entre elles, l’âge et l’IMC ne sont pas particulièrement corrélés à ces facteurs biologiques, la majorité des variables sont relativement indépendantes les unes des autres.
+On n’observe pas de colinéarité suffisamment forte pour empêcher une modélisation classique, dans l’ensemble, les variables fournissent des informations complémentaires plutôt qu’un simple duplicat.
+
+# Qualité des données
+
+Comme il s’agit de données réelles provenant d’un contexte clinique, on s’attendait à trouver du bruit, quelques irrégularités ou des valeurs manquantes.
+Finalement, le dataset est globalement propre : très peu de valeurs manquantes, des distributions cohérentes et seulement quelques valeurs extrêmes, mais rien de suffisamment problématique pour justifier des suppressions ou un nettoyage lourd.
+
+Les variables biologiques présentent des distributions parfois asymétriques, ce qui est normal dans des mesures réelles (surtout pour les marqueurs hormonaux).
