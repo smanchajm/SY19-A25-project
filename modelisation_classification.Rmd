@@ -229,7 +229,184 @@ ggplot(cm_table_best, aes(x = Reference, y = Prediction, fill = Freq)) +
   theme_minimal()
 ```
 
-# Conclusion
+# Optimisation du Random Forest
 
-Cette phase de modélisation a permis de mettre en compétition plusieurs approches.
-La validation croisée a mis en évidence le modèle Random Forest comme le plus performant en termes d'accuracy, tout en gérant efficacement le déséquilibre des classes grâce à l'échantillonnage SMOTE. Les résultats suggèrent que des modèles non linéaires sont mieux adaptés à ce type de données complexes.
+Pour améliorer encore les performances du Random Forest, nous effectuons un grid search sur les hyperparamètres clés.
+
+## Grid Search
+
+```{r rf_grid_search}
+
+# Grille d'hyperparamètres à tester
+rf_grid <- expand.grid(
+  mtry = c(3, 5, 7, 10, 15, 17, 20, 25, 30)
+)
+
+# Configuration du grid search
+set.seed(2025)
+fit_rf_optimized <- train(
+  y ~ ., data = data_clas,
+  method = "rf",
+  trControl = train_control,
+  metric = metric_eval,
+  tuneGrid = rf_grid,
+  ntree = 800,
+  nodesize = 5
+)
+
+# Afficher les résultats
+print(fit_rf_optimized)
+
+# Meilleurs hyperparamètres
+cat("\n=== Meilleurs hyperparamètres RF ===\n")
+cat("mtry:", fit_rf_optimized$bestTune$mtry, "\n")
+cat("Accuracy:", round(max(fit_rf_optimized$results$Accuracy), 4), "\n")
+```
+
+## Comparaison RF de base vs RF Optimisé
+
+```{r rf_comparison}
+# Ajouter le RF optimisé aux résultats
+results_with_rf_opt <- resamples(list(
+  ENet = fit_glmnet,
+  LDA = fit_lda,
+  KNN = fit_knn,
+  SVM = fit_svm,
+  RF = fit_rf,
+  RF_Optimized = fit_rf_optimized
+))
+
+# Résumé
+print(summary(results_with_rf_opt)$statistics$Accuracy)
+
+# Visualisation
+bwplot(results_with_rf_opt, metric = "Accuracy",
+       main = "Comparaison avec RF Optimisé")
+```
+
+```{r rf_improvement}
+# Calcul de l'amélioration
+rf_base_acc <- max(fit_rf$results$Accuracy)
+rf_opt_acc <- max(fit_rf_optimized$results$Accuracy)
+improvement <- rf_opt_acc - rf_base_acc
+
+cat("\n=== Amélioration ===\n")
+cat("RF de base:", round(rf_base_acc, 4), "\n")
+cat("RF optimisé:", round(rf_opt_acc, 4), "\n")
+cat("Amélioration:", sprintf("%+.4f", improvement),
+    sprintf("(%+.2f%%)", improvement/rf_base_acc*100), "\n")
+```
+
+## Test de Stabilité avec Différentes Seeds
+
+Pour s'assurer que les hyperparamètres trouvés ne dépendent pas d'une seed particulière, nous testons le grid search avec plusieurs seeds différentes et calculons la moyenne et l'écart-type des performances.
+
+```{r multi_seed_test}
+# Définir les seeds à tester
+seeds_to_test <- c(2025, 42, 123, 456, 789, 1234, 9999, 2024, 314, 271)
+
+# Stockage des résultats
+multi_seed_results <- data.frame(
+  seed = integer(),
+  best_mtry = integer(),
+  accuracy = numeric(),
+  stringsAsFactors = FALSE
+)
+
+cat("Test de stabilité avec", length(seeds_to_test), "seeds différentes...\n\n")
+
+# Boucle sur les différentes seeds
+for (s in seeds_to_test) {
+  cat("Seed:", s, "... ")
+  set.seed(s)
+
+  # Entraînement avec cette seed
+  fit_temp <- train(
+    y ~ ., data = data_clas,
+    method = "rf",
+    trControl = train_control,
+    metric = metric_eval,
+    tuneGrid = rf_grid,
+    ntree = 800,
+    nodesize = 5
+  )
+
+  # Stocker les résultats
+  multi_seed_results <- rbind(multi_seed_results, data.frame(
+    seed = s,
+    best_mtry = fit_temp$bestTune$mtry,
+    accuracy = max(fit_temp$results$Accuracy)
+  ))
+
+  cat("Accuracy =", round(max(fit_temp$results$Accuracy), 4),
+      "| mtry =", fit_temp$bestTune$mtry, "\n")
+}
+
+cat("\n=== Résumé des Résultats Multi-Seeds ===\n")
+cat("Accuracy moyenne:", round(mean(multi_seed_results$accuracy), 4), "\n")
+cat("Écart-type Accuracy:", round(sd(multi_seed_results$accuracy), 4), "\n")
+cat("Accuracy min:", round(min(multi_seed_results$accuracy), 4), "\n")
+cat("Accuracy max:", round(max(multi_seed_results$accuracy), 4), "\n")
+
+# Distribution des meilleurs mtry
+cat("\n=== Distribution des Meilleurs mtry ===\n")
+mtry_freq <- table(multi_seed_results$best_mtry)
+print(mtry_freq)
+
+# mtry le plus fréquent
+most_common_mtry <- as.numeric(names(which.max(mtry_freq)))
+cat("\nmtry le plus fréquent:", most_common_mtry,
+    "(", mtry_freq[as.character(most_common_mtry)], "/", length(seeds_to_test), "fois )\n")
+
+# mtry avec la meilleure accuracy moyenne
+mtry_mean_acc <- aggregate(accuracy ~ best_mtry, data = multi_seed_results, FUN = mean)
+best_mtry_by_avg <- mtry_mean_acc$best_mtry[which.max(mtry_mean_acc$accuracy)]
+cat("mtry avec meilleure accuracy moyenne:", best_mtry_by_avg,
+    "(", round(max(mtry_mean_acc$accuracy), 4), ")\n")
+```
+
+```{r multi_seed_visualization}
+# Visualisation des résultats
+library(ggplot2)
+
+# Graphique 1: Accuracy par seed
+p1 <- ggplot(multi_seed_results, aes(x = factor(seed), y = accuracy)) +
+  geom_bar(stat = "identity", fill = "steelblue") +
+  geom_hline(yintercept = mean(multi_seed_results$accuracy),
+             linetype = "dashed", color = "red", linewidth = 1) +
+  labs(
+    title = "Accuracy du RF Optimisé selon la Seed",
+    subtitle = paste("Moyenne =", round(mean(multi_seed_results$accuracy), 4)),
+    x = "Seed",
+    y = "Accuracy"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+print(p1)
+
+# Graphique 2: Distribution des mtry
+p2 <- ggplot(multi_seed_results, aes(x = factor(best_mtry))) +
+  geom_bar(fill = "darkgreen") +
+  labs(
+    title = "Distribution des Meilleurs mtry",
+    subtitle = paste("Le plus fréquent: mtry =", most_common_mtry),
+    x = "mtry",
+    y = "Fréquence"
+  ) +
+  theme_minimal()
+
+print(p2)
+```
+
+```{r final_recommendation}
+cat("\n=== RECOMMANDATION FINALE ===\n")
+cat("Pour la soumission, utiliser:\n")
+cat("- mtry:", most_common_mtry, "(valeur la plus robuste)\n")
+cat("- ntree: 800\n")
+cat("- nodesize: 5\n")
+cat("- classwt: poids inversement proportionnels aux fréquences\n\n")
+cat("Cette configuration apparaît", mtry_freq[as.character(most_common_mtry)],
+    "fois sur", length(seeds_to_test), "tests (",
+    round(100 * mtry_freq[as.character(most_common_mtry)] / length(seeds_to_test), 1), "%).\n")
+```
