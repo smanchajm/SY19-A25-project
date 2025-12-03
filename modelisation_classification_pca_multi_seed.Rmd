@@ -1,0 +1,253 @@
+---
+  title: "Classification - Pipeline PCA"
+output:
+  pdf_document: default
+html_document: default
+---
+  
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+seeds <- c(2025, 42, 123)
+```
+
+# Chargement
+
+```{r libraries}
+library(caret)
+library(e1071)
+library(xgboost)
+library(glmnet)
+library(MASS)
+```
+
+```{r load_data}
+data_path <- "data/simulated_data/TP5_a25_clas_app.txt"
+data_clas <- read.table(data_path, header = TRUE, sep = " ", quote = "\"")
+
+vars_categorical <- c("X46", "X47", "X48", "X49", "X50")
+data_clas[vars_categorical] <- lapply(data_clas[vars_categorical], as.factor)
+data_clas$y <- as.factor(data_clas$y)
+levels(data_clas$y) <- make.names(levels(data_clas$y))
+```
+
+# PCA
+
+```{r pca_preprocessing}
+X <- data_clas[, -which(names(data_clas) == "y")]
+y <- data_clas$y
+
+X_matrix <- model.matrix(~ . - 1, data = X)
+X_scaled <- scale(X_matrix)
+pca_result <- prcomp(X_scaled, center = FALSE, scale. = FALSE)
+
+variance_explained <- summary(pca_result)$importance[2, ]
+cumulative_variance <- cumsum(variance_explained)
+
+n_comp_95 <- which(cumulative_variance >= 0.95)[1]
+n_comp_final <- min(n_comp_95, 15)
+
+X_pca <- as.data.frame(pca_result$x[, 1:n_comp_final])
+data_pca <- cbind(X_pca, y = y)
+```
+
+# CV
+
+```{r cv_setup}
+train_control <- trainControl(
+  method = "cv",
+  number = 5,
+  savePredictions = "final",
+  classProbs = TRUE
+)
+metric_eval <- "Accuracy"
+```
+
+# Fonction Multi-Seed
+
+```{r multiseed_function}
+run_model_multiseed <- function(method_name, data, grid = NULL) {
+  accs <- c()
+  models <- list()
+  
+  for (s in seeds) {
+    set.seed(s)
+    fit <- train(
+      y ~ ., data = data,
+      method = method_name,
+      trControl = train_control,
+      metric = metric_eval,
+      tuneGrid = grid
+    )
+    accs <- c(accs, max(fit$results$Accuracy))
+    models[[as.character(s)]] <- fit
+  }
+  
+  list(
+    mean_acc = mean(accs),
+    sd_acc = sd(accs),
+    models = models,
+    best = models[[as.character(seeds[ which.max(accs) ])]]
+  )
+}
+```
+
+# Modèles
+
+## SVM RBF
+
+```{r svm_rbf}
+svm_grid <- expand.grid(
+  C = c(0.5, 1, 2, 5),
+  sigma = c(0.01, 0.1, 0.2)
+)
+svm_res <- run_model_multiseed("svmRadial", data_pca, svm_grid)
+fit_svm_rbf <- svm_res$best
+```
+
+## XGBoost
+
+```{r xgboost}
+xgb_grid <- expand.grid(
+  nrounds = 300,
+  max_depth = 3,
+  eta = 0.05,
+  gamma = 0,
+  colsample_bytree = 0.8,
+  min_child_weight = 1,
+  subsample = 0.8
+)
+xgb_res <- run_model_multiseed("xgbTree", data_pca, xgb_grid)
+fit_xgb <- xgb_res$best
+```
+
+## Logistic Regression L2
+
+```{r logistic_l2}
+log_grid <- expand.grid(
+  alpha = 0,
+  lambda = c(0.001, 0.01, 0.1, 1, 10)
+)
+log_res <- run_model_multiseed("glmnet", data_pca, log_grid)
+fit_logistic <- log_res$best
+```
+
+## LDA
+
+```{r lda}
+lda_res <- run_model_multiseed("lda", data_pca)
+fit_lda <- lda_res$best
+```
+
+## QDA
+
+```{r qda}
+qda_res <- run_model_multiseed("qda", data_pca)
+fit_qda <- qda_res$best
+```
+
+## Random Forest (multi-seed)
+
+```{r rf_model}
+cat("\n=== RANDOM FOREST (multi-seed) ===\n")
+
+rf_res <- run_model_multiseed(
+  method_name = "rf",
+  data = data_pca,
+  grid = expand.grid(
+    mtry = 15
+  )
+)
+
+# Ajout des hyperparams fixes
+rf_res$best$finalModel$ntree <- 800
+rf_res$best$finalModel$nodesize <- 5
+
+cat("Accuracy moyenne :", round(rf_res$mean_acc, 4), "\n")
+cat("Ecart-type       :", round(rf_res$sd_acc, 4), "\n\n")
+
+fit_rf <- rf_res$best
+```
+
+# Comparaison
+
+```{r comparison}
+results_pca <- resamples(list(
+  SVM_RBF = fit_svm_rbf,
+  XGBoost = fit_xgb,
+  Logistic_L2 = fit_logistic,
+  LDA = fit_lda,
+  QDA = fit_qda,
+  RF = fit_rf
+))
+
+summary(results_pca)$statistics$Accuracy
+bwplot(results_pca, metric = "Accuracy")
+```
+
+# Meilleur modèle
+
+```{r best_model}
+acc_means <- summary(results_pca)$statistics$Accuracy[, "Mean"]
+best_name <- names(which.max(acc_means))
+
+best_model <- switch(best_name,
+                     SVM_RBF = fit_svm_rbf,
+                     XGBoost = fit_xgb,
+                     Logistic_L2 = fit_logistic,
+                     LDA = fit_lda,
+                     QDA = fit_qda,
+                     RF = fit_rf
+)
+
+cat("Meilleur modèle :", best_name, "\n")
+cat("Accuracy CV moyenne :", round(max(acc_means), 4), "\n")
+
+preds <- best_model$pred
+conf_mat <- confusionMatrix(preds$pred, preds$obs)
+conf_mat
+```
+
+# PCA Variants
+
+```{r pca_variants}
+n_comp_tests <- c(5, 10, 15, 20)
+results_n_comp <- data.frame()
+
+for (n in n_comp_tests) {
+  if (n > ncol(pca_result$x)) next
+  
+  X_pca_n <- as.data.frame(pca_result$x[, 1:n])
+  data_pca_n <- cbind(X_pca_n, y = y)
+  
+  set.seed(2025)
+  fit_test <- train(
+    y ~ ., data = data_pca_n,
+    method = "qda",
+    trControl = train_control,
+    metric = metric_eval
+  )
+  
+  acc <- max(fit_test$results$Accuracy)
+  
+  results_n_comp <- rbind(results_n_comp, data.frame(
+    n_components = n,
+    accuracy = acc,
+    variance_explained = cumulative_variance[n]
+  ))
+}
+
+results_n_comp
+```
+
+# Recommandations
+
+```{r final_recommendations}
+best_n <- results_n_comp$n_components[which.max(results_n_comp$accuracy)]
+
+cat("Pipeline optimale :\n")
+cat("PCA :", best_n, "composantes\n")
+cat("Modèle :", best_name, "\n")
+cat("Accuracy moyenne :", round(max(acc_means), 4), "\n")
+```
+
+```
