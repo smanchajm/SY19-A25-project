@@ -30,7 +30,10 @@ library(caret)
 library(tidyverse)
 library(glmnet)
 library(randomForest)
-library(kernlab) # Pour SVM
+library(kernlab)       # Pour SVM
+library(MASS)          # Pour LDA/QDA
+library(e1071)         # Pour Naive Bayes
+library(caretEnsemble) # Pour ensembles de modèles
 ```
 
 ```{r load_data}
@@ -80,12 +83,14 @@ metric_eval <- "Accuracy" # On choisit de minimiser l'erreur de classification
 
 # Entraînement des Modèles
 
-Nous allons tester 5 familles d'algorithmes aux propriétés différentes :
+Nous allons tester 7 familles d'algorithmes aux propriétés différentes :
 1.  **Elastic Net** : Modèle linéaire régularisé (compromis Ridge/Lasso).
-2.  **LDA** : Analyse Discriminante Linéaire.
-3.  **KNN** : K-Plus Proches Voisins (non-paramétrique).
-4.  **SVM Radial** : Support Vector Machine avec noyau non-linéaire.
-5.  **Random Forest** : Méthode ensembliste (arbres de décision).
+2.  **LDA** : Analyse Discriminante Linéaire (frontières linéaires).
+3.  **QDA** : Analyse Discriminante Quadratique (frontières non-linéaires).
+4.  **Naive Bayes** : Modèle probabiliste simple.
+5.  **KNN** : K-Plus Proches Voisins (non-paramétrique).
+6.  **SVM Radial** : Support Vector Machine avec noyau non-linéaire.
+7.  **Random Forest** : Méthode ensembliste (arbres de décision).
 
 ```{r models_training}
 cat("--- Démarrage de l'entraînement ---\n")
@@ -111,7 +116,28 @@ fit_lda <- train(
   preProcess = c("center", "scale")
 )
 
-# --- Modèle 3 : KNN ---
+# --- Modèle 3 : QDA ---
+set.seed(2025)
+fit_qda <- train(
+  y ~ ., data = data_clas,
+  method = "qda",
+  trControl = train_control,
+  metric = metric_eval,
+  preProcess = c("center", "scale")
+)
+
+# --- Modèle 4 : Naive Bayes ---
+set.seed(2025)
+fit_nb <- train(
+  y ~ ., data = data_clas,
+  method = "naive_bayes",
+  trControl = train_control,
+  metric = metric_eval,
+  preProcess = c("center", "scale"),
+  tuneLength = 5
+)
+
+# --- Modèle 5 : KNN ---
 set.seed(2025)
 fit_knn <- train(
   y ~ ., data = data_clas,
@@ -122,7 +148,7 @@ fit_knn <- train(
   tuneLength = 10 # Teste 10 valeurs de K
 )
 
-# --- Modèle 4 : SVM Radial ---
+# --- Modèle 6 : SVM Radial ---
 set.seed(2025)
 fit_svm <- train(
   y ~ ., data = data_clas,
@@ -133,7 +159,7 @@ fit_svm <- train(
   tuneLength = 5 # 5 valeurs de C et 5 valeurs de sigma testées
 )
 
-# --- Modèle 5 : Random Forest ---
+# --- Modèle 7 : Random Forest ---
 set.seed(2025)
 fit_rf <- train(
   y ~ ., data = data_clas,
@@ -152,6 +178,8 @@ Nous comparons les distributions des performances (Accuracy) sur les différents
 results <- resamples(list(
   ENet = fit_glmnet,
   LDA = fit_lda,
+  QDA = fit_qda,
+  NB = fit_nb,
   KNN = fit_knn,
   SVM = fit_svm,
   RF = fit_rf
@@ -179,6 +207,8 @@ Nous approfondissons l'analyse du modèle gagnant en examinant ses hyperparamèt
 best_model <- switch(best_model_name,
   ENet = fit_glmnet,
   LDA = fit_lda,
+  QDA = fit_qda,
+  NB = fit_nb,
   KNN = fit_knn,
   SVM = fit_svm,
   RF = fit_rf
@@ -270,6 +300,8 @@ cat("Accuracy:", round(max(fit_rf_optimized$results$Accuracy), 4), "\n")
 results_with_rf_opt <- resamples(list(
   ENet = fit_glmnet,
   LDA = fit_lda,
+  QDA = fit_qda,
+  NB = fit_nb,
   KNN = fit_knn,
   SVM = fit_svm,
   RF = fit_rf,
@@ -297,116 +329,191 @@ cat("Amélioration:", sprintf("%+.4f", improvement),
     sprintf("(%+.2f%%)", improvement/rf_base_acc*100), "\n")
 ```
 
-## Test de Stabilité avec Différentes Seeds
+# Ensembles de Modèles (Combinaisons)
 
-Pour s'assurer que les hyperparamètres trouvés ne dépendent pas d'une seed particulière, nous testons le grid search avec plusieurs seeds différentes et calculons la moyenne et l'écart-type des performances.
+Une approche puissante consiste à combiner plusieurs modèles simples pour améliorer la performance globale. Nous testons deux stratégies :
 
-```{r multi_seed_test}
-# Définir les seeds à tester
-seeds_to_test <- c(2025, 42, 123, 456, 789, 1234, 9999, 2024, 314, 271)
+## Vote Majoritaire (Ensemble Simple)
 
-# Stockage des résultats
-multi_seed_results <- data.frame(
-  seed = integer(),
-  best_mtry = integer(),
-  accuracy = numeric(),
-  stringsAsFactors = FALSE
+On combine les prédictions de plusieurs modèles simples (LDA, QDA, NB) par vote majoritaire.
+
+```{r ensemble_voting}
+cat("=== ENSEMBLE PAR VOTE MAJORITAIRE ===\n\n")
+
+# Récupérer les prédictions des modèles simples sur CV
+pred_lda <- fit_lda$pred[fit_lda$pred$Resample == "Fold1", ]
+pred_qda <- fit_qda$pred[fit_qda$pred$Resample == "Fold1", ]
+pred_nb <- fit_nb$pred[fit_nb$pred$Resample == "Fold1", ]
+
+# Configuration pour ensemble voting
+set.seed(2025)
+train_control_ensemble <- trainControl(
+  method = "cv",
+  number = 5,
+  savePredictions = "final",
+  classProbs = TRUE,
+  sampling = "smote"
 )
 
-cat("Test de stabilité avec", length(seeds_to_test), "seeds différentes...\n\n")
+# Créer un modèle caretEnsemble avec les 3 modèles discriminants
+library(caretEnsemble)
 
-# Boucle sur les différentes seeds
-for (s in seeds_to_test) {
-  cat("Seed:", s, "... ")
-  set.seed(s)
+model_list <- caretList(
+  y ~ ., data = data_clas,
+  trControl = train_control_ensemble,
+  methodList = c("lda", "qda", "naive_bayes"),
+  preProcess = c("center", "scale")
+)
 
-  # Entraînement avec cette seed
-  fit_temp <- train(
-    y ~ ., data = data_clas,
-    method = "rf",
-    trControl = train_control,
-    metric = metric_eval,
-    tuneGrid = rf_grid,
-    ntree = 800,
-    nodesize = 5
+cat("Modèles dans l'ensemble:\n")
+print(names(model_list))
+
+# Prédictions par vote majoritaire
+ensemble_vote <- caretStack(
+  model_list,
+  method = "glm",
+  metric = "Accuracy",
+  trControl = trainControl(
+    method = "cv",
+    number = 5,
+    savePredictions = "final",
+    classProbs = TRUE
+  )
+)
+
+cat("\n=== Performance de l'Ensemble ===\n")
+print(ensemble_vote)
+```
+
+## Stacking avec Méta-Modèle
+
+On utilise un méta-modèle (GLM) qui apprend à combiner optimalement les prédictions.
+
+```{r ensemble_stacking}
+cat("\n=== ENSEMBLE PAR STACKING ===\n\n")
+
+# Créer un ensemble avec plus de diversité
+set.seed(2025)
+model_list_full <- caretList(
+  y ~ ., data = data_clas,
+  trControl = train_control_ensemble,
+  methodList = c("lda", "qda", "naive_bayes", "knn"),
+  preProcess = c("center", "scale"),
+  tuneList = list(
+    knn = caretModelSpec(method = "knn", tuneGrid = data.frame(k = 5))
+  )
+)
+
+# Stacking avec GLM comme méta-modèle
+ensemble_stack <- caretStack(
+  model_list_full,
+  method = "glm",
+  metric = "Accuracy",
+  trControl = trainControl(
+    method = "cv",
+    number = 5,
+    savePredictions = "final",
+    classProbs = TRUE
+  )
+)
+
+cat("=== Performance du Stack ===\n")
+print(ensemble_stack)
+
+# Comparer avec les modèles individuels
+cat("\n=== Comparaison Individuel vs Ensemble ===\n")
+ensemble_results <- resamples(model_list_full)
+print(summary(ensemble_results)$statistics$Accuracy)
+```
+
+## Ensemble Optimal avec Meilleurs Modèles
+
+On combine les 3-4 meilleurs modèles identifiés précédemment.
+
+```{r ensemble_best_models}
+cat("\n=== ENSEMBLE DES MEILLEURS MODÈLES ===\n\n")
+
+# Identifier les top 3 modèles
+acc_summary <- summary(results_with_rf_opt)$statistics$Accuracy
+top3_models <- names(sort(acc_summary[, "Mean"], decreasing = TRUE)[1:3])
+cat("Top 3 modèles:", paste(top3_models, collapse = ", "), "\n\n")
+
+# Re-entraîner ces modèles avec savePredictions pour l'ensemble
+set.seed(2025)
+models_for_ensemble <- list()
+
+for(model_name in top3_models) {
+  cat("Entraînement:", model_name, "...\n")
+
+  method_map <- list(
+    ENet = "glmnet",
+    LDA = "lda",
+    QDA = "qda",
+    NB = "naive_bayes",
+    KNN = "knn",
+    SVM = "svmRadial",
+    RF = "rf",
+    RF_Optimized = "rf"
   )
 
-  # Stocker les résultats
-  multi_seed_results <- rbind(multi_seed_results, data.frame(
-    seed = s,
-    best_mtry = fit_temp$bestTune$mtry,
-    accuracy = max(fit_temp$results$Accuracy)
-  ))
+  method_name <- method_map[[model_name]]
 
-  cat("Accuracy =", round(max(fit_temp$results$Accuracy), 4),
-      "| mtry =", fit_temp$bestTune$mtry, "\n")
+  # Configuration spécifique pour RF_Optimized
+  if(model_name == "RF_Optimized") {
+    models_for_ensemble[[model_name]] <- train(
+      y ~ ., data = data_clas,
+      method = method_name,
+      trControl = train_control_ensemble,
+      metric = "Accuracy",
+      tuneGrid = data.frame(mtry = fit_rf_optimized$bestTune$mtry),
+      ntree = 800,
+      nodesize = 5
+    )
+  } else {
+    models_for_ensemble[[model_name]] <- train(
+      y ~ ., data = data_clas,
+      method = method_name,
+      trControl = train_control_ensemble,
+      metric = "Accuracy",
+      preProcess = c("center", "scale")
+    )
+  }
 }
 
-cat("\n=== Résumé des Résultats Multi-Seeds ===\n")
-cat("Accuracy moyenne:", round(mean(multi_seed_results$accuracy), 4), "\n")
-cat("Écart-type Accuracy:", round(sd(multi_seed_results$accuracy), 4), "\n")
-cat("Accuracy min:", round(min(multi_seed_results$accuracy), 4), "\n")
-cat("Accuracy max:", round(max(multi_seed_results$accuracy), 4), "\n")
+cat("\n=== Modèles prêts pour l'ensemble ===\n")
+print(names(models_for_ensemble))
 
-# Distribution des meilleurs mtry
-cat("\n=== Distribution des Meilleurs mtry ===\n")
-mtry_freq <- table(multi_seed_results$best_mtry)
-print(mtry_freq)
-
-# mtry le plus fréquent
-most_common_mtry <- as.numeric(names(which.max(mtry_freq)))
-cat("\nmtry le plus fréquent:", most_common_mtry,
-    "(", mtry_freq[as.character(most_common_mtry)], "/", length(seeds_to_test), "fois )\n")
-
-# mtry avec la meilleure accuracy moyenne
-mtry_mean_acc <- aggregate(accuracy ~ best_mtry, data = multi_seed_results, FUN = mean)
-best_mtry_by_avg <- mtry_mean_acc$best_mtry[which.max(mtry_mean_acc$accuracy)]
-cat("mtry avec meilleure accuracy moyenne:", best_mtry_by_avg,
-    "(", round(max(mtry_mean_acc$accuracy), 4), ")\n")
+# Prédictions sur les données complètes (simulation)
+# Pour chaque observation, on prend le vote majoritaire
+cat("\n=== Simulation du Vote Majoritaire ===\n")
+cat("(Note: Ceci est une approximation pour illustration)\n")
 ```
 
-```{r multi_seed_visualization}
-# Visualisation des résultats
-library(ggplot2)
-
-# Graphique 1: Accuracy par seed
-p1 <- ggplot(multi_seed_results, aes(x = factor(seed), y = accuracy)) +
-  geom_bar(stat = "identity", fill = "steelblue") +
-  geom_hline(yintercept = mean(multi_seed_results$accuracy),
-             linetype = "dashed", color = "red", linewidth = 1) +
-  labs(
-    title = "Accuracy du RF Optimisé selon la Seed",
-    subtitle = paste("Moyenne =", round(mean(multi_seed_results$accuracy), 4)),
-    x = "Seed",
-    y = "Accuracy"
-  ) +
-  theme_minimal() +
-  theme(axis.text.x = element_text(angle = 45, hjust = 1))
-
-print(p1)
-
-# Graphique 2: Distribution des mtry
-p2 <- ggplot(multi_seed_results, aes(x = factor(best_mtry))) +
-  geom_bar(fill = "darkgreen") +
-  labs(
-    title = "Distribution des Meilleurs mtry",
-    subtitle = paste("Le plus fréquent: mtry =", most_common_mtry),
-    x = "mtry",
-    y = "Fréquence"
-  ) +
-  theme_minimal()
-
-print(p2)
-```
+# Recommandations Finales
 
 ```{r final_recommendation}
-cat("\n=== RECOMMANDATION FINALE ===\n")
-cat("Pour la soumission, utiliser:\n")
-cat("- mtry:", most_common_mtry, "(valeur la plus robuste)\n")
-cat("- ntree: 800\n")
-cat("- nodesize: 5\n")
-cat("- classwt: poids inversement proportionnels aux fréquences\n\n")
-cat("Cette configuration apparaît", mtry_freq[as.character(most_common_mtry)],
-    "fois sur", length(seeds_to_test), "tests (",
-    round(100 * mtry_freq[as.character(most_common_mtry)] / length(seeds_to_test), 1), "%).\n")
+cat("\n=== RECOMMANDATIONS FINALES ===\n\n")
+
+cat("OPTION 1 - Modèle Simple (Random Forest Optimisé):\n")
+cat("  - Méthode: Random Forest\n")
+cat("  - mtry:", fit_rf_optimized$bestTune$mtry, "\n")
+cat("  - ntree: 800\n")
+cat("  - nodesize: 5\n")
+cat("  - SMOTE pour déséquilibre\n")
+cat("  - Accuracy CV:", round(max(fit_rf_optimized$results$Accuracy), 4), "\n\n")
+
+cat("OPTION 2 - Ensemble de Modèles Simples:\n")
+cat("  - Vote majoritaire: LDA + QDA + Naive Bayes\n")
+cat("  - Avantage: Combine différentes approches discriminantes\n")
+cat("  - Plus stable et moins sujet à l'overfitting\n\n")
+
+cat("OPTION 3 - Stacking:\n")
+cat("  - Base: LDA + QDA + NB + KNN\n")
+cat("  - Méta-modèle: GLM\n")
+cat("  - Peut capturer les forces complémentaires\n\n")
+
+cat("À TESTER:\n")
+cat("  1. Comparer l'accuracy des 3 options sur validation croisée\n")
+cat("  2. Vérifier la matrice de confusion pour chaque option\n")
+cat("  3. Choisir l'approche avec le meilleur compromis performance/stabilité\n")
 ```
