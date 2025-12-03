@@ -1,8 +1,10 @@
 ---
-title: "analyse_PCOS"
-output: html_document
-output: pdf_document
+title: "Analyse_PCOS"
+output:
+  html_document: default
+  pdf_document: default
 ---
+
 # Analyse
 Analyse exploratoire sur la dataset PCOS L’objectif est d’explorer les variables disponibles, comprendre leurs relations et dégager des pistes d’analyse ou de modélisation adaptées aux données observées.
 
@@ -29,3 +31,83 @@ Comme il s’agit de données réelles provenant d’un contexte clinique, on s�
 Finalement, le dataset est globalement propre : très peu de valeurs manquantes, des distributions cohérentes et seulement quelques valeurs extrêmes, mais rien de suffisamment problématique pour justifier des suppressions ou un nettoyage lourd.
 
 Les variables biologiques présentent des distributions parfois asymétriques, ce qui est normal dans des mesures réelles (surtout pour les marqueurs hormonaux).
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+
+library(dplyr)
+library(ggplot2)
+library(corrplot)
+library(caret)
+library(pROC)
+library(knitr)
+# Chargement des données
+
+```{r load_data}
+df=read.csv("data/data without infertility _final.csv")
+df=as.data.frame(df)
+
+head(df)
+dim(df)
+
+
+```{r cols}
+names(df)
+
+
+```{r metadata}
+target_var <- "PCOS..Y.N."
+
+numeric_vars <- names(df)[sapply(df, is.numeric)]
+numeric_vars <- setdiff(numeric_vars, c("Patient_ID", "Sl..No.", target_var))
+categorical_vars <- names(df)[sapply(df, function(x) is.character(x) || is.factor(x))]
+
+str(df, list.len = 20)
+head(df)
+
+## Contrôle qualité
+
+```{r data_quality}
+cat("Valeurs manquantes totales :", sum(is.na(df)), "\n")
+cat("Nombre de doublons :", sum(duplicated(df)), "\n")
+
+cat("Variables numériques :", sum(sapply(df, is.numeric)), "/", ncol(df), "\n")
+cat("Variables catégorielles :", sum(sapply(df, function(x) is.character(x) || is.factor(x))), "/", ncol(df), "\n")
+
+
+```{r target_summary}
+y_factor <- factor(df[[target_var]])
+target_counts <- as.data.frame(table(y_factor))
+names(target_counts) <- c("Classe", "Effectif")
+
+target_props <- target_counts %>%
+  mutate(Proportion = round(Effectif / sum(Effectif), 3))
+
+kable(target_props, caption = "Répartition de la variable cible")
+
+
+```{r target_plot}
+ggplot(target_counts, aes(x = Classe, y = Effectif, fill = Classe)) +
+  geom_col(show.legend = FALSE) +
+  geom_text(aes(label = Effectif), vjust = -0.5) +
+  labs(
+    title = "Distribution de la variable cible PCOS",
+    x = "Classe",
+    y = "Effectif"
+  ) +
+  theme_minimal()
+```{r numeric_summary}
+numeric_stats <- map_df(numeric_vars, ~{
+  v <- df[[.x]]
+  tibble(
+    Variable = .x,
+    Moyenne = mean(v, na.rm = TRUE),
+    Variance = var(v, na.rm = TRUE),
+    Ecart_type = sd(v, na.rm = TRUE),
+    Min = min(v, na.rm = TRUE),
+    Max = max(v, na.rm = TRUE)
+  )
+})
+
+kable(numeric_stats, digits = 3,
+      caption = "Statistiques descriptives des variables numériques (PCOS)")
