@@ -96,29 +96,31 @@ run_model_multiseed <- function(method_name, data, grid = NULL) {
 
 ## SVM RBF
 
-```{r svm_rbf}
-svm_grid <- expand.grid(
-  C = c(0.5, 1, 2, 5),
-  sigma = c(0.01, 0.1, 0.2)
-)
-svm_res <- run_model_multiseed("svmRadial", data_pca, svm_grid)
-fit_svm_rbf <- svm_res$best
+```{r svm_rbf, eval=FALSE}
+# Commenté pour accélérer les tests
+# svm_grid <- expand.grid(
+#   C = c(0.5, 1, 2, 5),
+#   sigma = c(0.01, 0.1, 0.2)
+# )
+# svm_res <- run_model_multiseed("svmRadial", data_pca, svm_grid)
+# fit_svm_rbf <- svm_res$best
 ```
 
 ## XGBoost
 
-```{r xgboost}
-xgb_grid <- expand.grid(
-  nrounds = 300,
-  max_depth = 3,
-  eta = 0.05,
-  gamma = 0,
-  colsample_bytree = 0.8,
-  min_child_weight = 1,
-  subsample = 0.8
-)
-xgb_res <- run_model_multiseed("xgbTree", data_pca, xgb_grid)
-fit_xgb <- xgb_res$best
+```{r xgboost, eval=FALSE}
+# Commenté pour accélérer les tests
+# xgb_grid <- expand.grid(
+#   nrounds = 300,
+#   max_depth = 3,
+#   eta = 0.05,
+#   gamma = 0,
+#   colsample_bytree = 0.8,
+#   min_child_weight = 1,
+#   subsample = 0.8
+# )
+# xgb_res <- run_model_multiseed("xgbTree", data_pca, xgb_grid)
+# fit_xgb <- xgb_res$best
 ```
 
 ## Logistic Regression L2
@@ -255,39 +257,99 @@ print(qda_scaled$mean_acc)
 
 ```
 
-## XGB on FDA
-``` {r fda_model}
+## QDA on Fisher FDA (LDA du cours)
+```{r fisher_fda_qda}
+# Fisher FDA = LDA classique du cours (maximisation B/W)
+# On utilise lda() de MASS pour extraire les composantes discriminantes
 
-# Entraîner FDA "brut" pour récupérer les composantes
 set.seed(2025)
-fda_model <- fda(y ~ ., data = data_fda, degree = 2, nprune = 10)
+fisher_fda_model <- lda(y ~ ., data = data_fda)
 
-# Extraire les composantes discriminantes
-fda_scores <- predict(fda_model, type = "variates")  # N x n_discriminants
-data_fda_xgb <- data.frame(fda_scores, y = data_fda$y)
+# Extraire les composantes discriminantes (LD1, LD2, ...)
+fisher_scores <- predict(fisher_fda_model)$x
+data_fisher_qda <- data.frame(fisher_scores, y = data_fda$y)
 
-# QDA sur les composantes FDA
+cat("Nombre de composantes Fisher FDA:", ncol(fisher_scores), "\n")
 
-# seeds <- c(2025, 42, 123, 43, 44, 45, 60, 56, 80)
-xgb_grid <- expand.grid(
-  nrounds = 300,
-  max_depth = 3,
-  eta = 0.05,
-  gamma = 0,
-  colsample_bytree = 0.8,
-  min_child_weight = 1,
-  subsample = 0.8
+# QDA sur les composantes Fisher FDA
+qda_fisher_res <- run_model_multiseed(
+  method_name = "qda",
+  data = data_fisher_qda
 )
 
-xgb_fda_res <- run_model_multiseed(
-  method_name = "xgbTree",
-  data = data_fda_xgb,
-  grid = xgb_grid
+fit_qda_fisher <- qda_fisher_res$best
+cat("Accuracy moyenne QDA sur Fisher FDA :", round(qda_fisher_res$mean_acc, 4), "\n")
+```
+
+## QDA on Fisher FDA (sans facteurs)
+```{r fisher_fda_qda_numeric}
+# Test avec variables catégorielles traitées comme numériques
+# Données sans conversion en facteurs
+data_clas_numeric <- data_clas
+vars_categorical <- c("X46", "X47", "X48", "X49", "X50")
+
+# Convertir les facteurs en numérique
+for (var in vars_categorical) {
+  data_clas_numeric[[var]] <- as.numeric(as.character(data_clas_numeric[[var]]))
+}
+
+X_fisher_numeric <- data_clas_numeric[, -which(names(data_clas_numeric) == "y")]
+y_fisher_numeric <- data_clas_numeric$y
+data_fisher_numeric <- cbind(X_fisher_numeric, y = y_fisher_numeric)
+
+# Fisher FDA sur données numériques
+set.seed(2025)
+fisher_fda_numeric <- lda(y ~ ., data = data_fisher_numeric)
+
+# Extraire composantes
+fisher_scores_numeric <- predict(fisher_fda_numeric)$x
+data_fisher_qda_numeric <- data.frame(fisher_scores_numeric, y = data_fisher_numeric$y)
+
+cat("Nombre de composantes Fisher FDA (numérique):", ncol(fisher_scores_numeric), "\n")
+
+# QDA sur composantes
+qda_fisher_numeric_res <- run_model_multiseed(
+  method_name = "qda",
+  data = data_fisher_qda_numeric
 )
 
+fit_qda_fisher_numeric <- qda_fisher_numeric_res$best
+cat("Accuracy moyenne QDA sur Fisher FDA (numérique) :", round(qda_fisher_numeric_res$mean_acc, 4), "\n")
+```
 
-fit_xgb_fda <- xgb_fda_res$best
-cat("Accuracy moyenne XGB sur FDA :", round(xgb_fda_res$mean_acc, 4), "\n")
+## XGB on FDA
+``` {r fda_model, eval=FALSE}
+# Commenté pour accélérer les tests
+# # Entraîner FDA "brut" pour récupérer les composantes
+# set.seed(2025)
+# fda_model <- fda(y ~ ., data = data_fda, degree = 2, nprune = 10)
+#
+# # Extraire les composantes discriminantes
+# fda_scores <- predict(fda_model, type = "variates")  # N x n_discriminants
+# data_fda_xgb <- data.frame(fda_scores, y = data_fda$y)
+#
+# # QDA sur les composantes FDA
+#
+# # seeds <- c(2025, 42, 123, 43, 44, 45, 60, 56, 80)
+# xgb_grid <- expand.grid(
+#   nrounds = 300,
+#   max_depth = 3,
+#   eta = 0.05,
+#   gamma = 0,
+#   colsample_bytree = 0.8,
+#   min_child_weight = 1,
+#   subsample = 0.8
+# )
+#
+# xgb_fda_res <- run_model_multiseed(
+#   method_name = "xgbTree",
+#   data = data_fda_xgb,
+#   grid = xgb_grid
+# )
+#
+#
+# fit_xgb_fda <- xgb_fda_res$best
+# cat("Accuracy moyenne XGB sur FDA :", round(xgb_fda_res$mean_acc, 4), "\n")
 
 ```
 
@@ -295,15 +357,17 @@ cat("Accuracy moyenne XGB sur FDA :", round(xgb_fda_res$mean_acc, 4), "\n")
 
 ```{r comparison}
 results_pca <- resamples(list(
-  SVM_RBF = fit_svm_rbf,
-  XGBoost = fit_xgb,
+  # SVM_RBF = fit_svm_rbf,  # Commenté
+  # XGBoost = fit_xgb,  # Commenté
   Logistic_L2 = fit_logistic,
   LDA = fit_lda,
   QDA = fit_qda,
   RF = fit_rf,
   FDA = fit_fda,
   QDA_on_FDA = fit_qda_fda,
-  XGB_on_FDA = fit_xgb_fda
+  QDA_on_FisherFDA = fit_qda_fisher,
+  QDA_on_FisherFDA_Numeric = fit_qda_fisher_numeric
+  # XGB_on_FDA = fit_xgb_fda  # Commenté
 ))
 
 summary(results_pca)$statistics$Accuracy
@@ -317,15 +381,17 @@ acc_means <- summary(results_pca)$statistics$Accuracy[, "Mean"]
 best_name <- names(which.max(acc_means))
 
 best_model <- switch(best_name,
-                     SVM_RBF = fit_svm_rbf,
-                     XGBoost = fit_xgb,
+                     # SVM_RBF = fit_svm_rbf,
+                     # XGBoost = fit_xgb,
                      Logistic_L2 = fit_logistic,
                      LDA = fit_lda,
                      QDA = fit_qda,
                      RF = fit_rf,
                      FDA = fit_fda,
                     QDA_on_FDA = fit_qda_fda,
-                    XGB_on_FDA = fit_xgb_fda
+                    QDA_on_FisherFDA = fit_qda_fisher,
+                    QDA_on_FisherFDA_Numeric = fit_qda_fisher_numeric
+                    # XGB_on_FDA = fit_xgb_fda
 )
 
 cat("Meilleur modèle :", best_name, "\n")
