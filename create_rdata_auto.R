@@ -1,6 +1,7 @@
 cat("=== CRÉATION DU FICHIER .RData POUR SOUMISSION ===\n\n")
 
 # Chargement des bibliothèques
+library(pls)
 library(glmnet)
 
 # Chargement des données
@@ -9,20 +10,50 @@ data_reg <- read.table(data_path, header = TRUE, sep = " ", quote = "\"")
 
 cat("Données chargées:", nrow(data_reg), "observations\n\n")
 
-# Préparation des matrices
+# Extraire X et y
 X <- data_reg[, -which(names(data_reg) == "y")]
-X_matrix <- as.matrix(X)
 y <- data_reg$y
 
+# === PIPELINE PLS + LASSO ===
 
-# Entraîner Lasso avec validation croisée
-reg_model <- cv.glmnet(X_matrix, y, alpha = 1, nfolds = 10)
-cat("Lambda optimal:", round(reg_model$lambda.min, 4), "\n\n")
+# Étape 1: PLS pour réduction de dimensionnalité
+cat("Entraînement PLS...\n")
+set.seed(2025)
+pls_model <- plsr(y ~ ., data = data_reg, scale = TRUE, validation = "CV", segments = 10)
 
+# Trouver nombre optimal de composantes
+msep_values <- MSEP(pls_model)$val[1, 1, ]
+optimal_ncomp <- which.min(msep_values) - 1
+n_comp_pls <- min(optimal_ncomp, 20)
+
+cat("Nombre de composantes PLS:", n_comp_pls, "\n")
+
+# Extraire les scores PLS
+pls_scores <- scores(pls_model)[, 1:n_comp_pls]
+data_pls <- data.frame(pls_scores, y = y)
+
+# Étape 2: Lasso sur composantes PLS
+cat("Entraînement Lasso sur composantes PLS...\n")
+X_pls_matrix <- as.matrix(pls_scores)
+lasso_pls_model <- cv.glmnet(X_pls_matrix, y, alpha = 1, nfolds = 10)
+
+cat("Lambda optimal:", round(lasso_pls_model$lambda.min, 4), "\n")
+cat("MSE CV estimé:", round(min(lasso_pls_model$cvm), 4), "\n\n")
+
+# Le modèle final est le Lasso sur PLS
+reg_model <- lasso_pls_model
+
+# Fonction regresseur avec pipeline PLS + Lasso
 regresseur <- function(test_set) {
+  library(pls)
   library(glmnet)
-  test_matrix <- as.matrix(test_set)
-  predict(reg_model, newx = test_matrix, s = "lambda.min")
+
+  # Étape 1: Transformer avec PLS
+  test_pls_scores <- predict(pls_model, newdata = test_set, type = "scores")[, 1:n_comp_pls]
+
+  # Étape 2: Prédire avec Lasso
+  test_pls_matrix <- as.matrix(test_pls_scores)
+  predict(lasso_pls_model, newx = test_pls_matrix, s = "lambda.min")
 }
 
 # Test regresseur
