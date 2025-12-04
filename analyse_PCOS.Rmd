@@ -41,6 +41,10 @@ library(corrplot)
 library(caret)
 library(pROC)
 library(knitr)
+library(tidyverse)
+library(MASS)
+
+
 # Chargement des données
 
 ```{r load_data}
@@ -111,3 +115,295 @@ numeric_stats <- map_df(numeric_vars, ~{
 
 kable(numeric_stats, digits = 3,
       caption = "Statistiques descriptives des variables numériques (PCOS)")
+
+```{r numeric_histograms, fig.width=12, fig.height=12}
+op <- par(mfrow = c(7, 7), mar = c(2, 2, 2, 1))
+
+for (var in numeric_vars) {
+  hist(df[[var]],
+       main = var,
+       col = "lightblue",
+       border = "white",
+       xlab = "")
+}
+
+par(op)
+
+```{r data_correction}
+
+# --- Correction de la structure (Colonnes & Types) ---
+
+# Suppression de la colonne fantôme 'X'
+df$X <- NULL
+
+# Suppression des colonnes non-informatives
+# Suppression des colonnes Sl..No et Patient.File.No.
+non_informative_cols <- c("Sl..No", "Patient.File.No.")
+df <- df[, !(names(df) %in% non_informative_cols)]
+
+# Correction du type AMH (Character -> Numeric)
+# Les valeurs invalides (ex : "a") deviennent NA
+df$AMH.ng.mL. <- suppressWarnings(as.numeric(as.character(df$AMH.ng.mL.)))
+
+# Conversion des colonnes catégorielles finissant par "Y.N." en facteurs
+categorical_vars <- grep("Y\\.N\\.$", names(df), value = TRUE)
+df[categorical_vars] <- lapply(df[categorical_vars], as.factor)
+
+# Pour les variables entières : compter le nombre de valeurs uniques
+integer_vars <- sapply(df, is.integer)
+unique_counts <- sapply(df[, integer_vars], function(x) length(unique(x)))
+cat("\nNombre de valeurs uniques pour les variables entières :\n")
+print(unique_counts)
+
+# Sur la base du type et du nombre de niveaux :
+# Conversion de Blood.Group et Cycle.R.I. en facteurs
+df$Blood.Group <- as.factor(df$Blood.Group)
+df$Cycle.R.I. <- as.factor(df$Cycle.R.I.)
+
+# --- Nettoyage des données (Lignes) ---
+
+# Gestion des valeurs manquantes, y compris celles générées par la conversion AMH
+na_rows <- sum(!complete.cases(df))
+if (na_rows > 0) {
+  cat("Suppression de", na_rows, "lignes contenant des valeurs manquantes.\n")
+  df <- df[complete.cases(df), ]
+}
+
+# Vérification de doublons
+dup_rows <- sum(duplicated(df))
+if (dup_rows > 0) {
+  cat("Attention :", dup_rows, "lignes dupliquées détectées.\n")
+  # df <- df[!duplicated(df), ]  # Décommenter pour supprimer
+}
+
+# Inspection finale
+cat("\nDimensions finales après correction :", dim(df), "\n")
+str(df)
+
+```{r boxplots_initial}
+
+# Boxplots des variables numérique
+# Valeurs aberrantes détectées dans plusieurs variables numériques.
+
+par(mfrow = c(3, 3))
+numeric_vars <- sapply(df, is.numeric)
+
+for (var in names(df)[numeric_vars]) {
+  boxplot(df[[var]],
+          main = paste("Boxplot de", var),
+          ylab = var,
+          col = "lightgreen")
+}
+
+par(mfrow = c(1,1))
+
+
+
+
+```{r outliers_detection}
+
+# Traitement des valeurs aberrantes au cas par cas,
+# par observation visuelle et par règle métier (médical).
+
+problematic_indices <- c()
+
+# Individus à marquer:
+# - Pulse.rate.bpm. < 40
+# - Cycle.length.days. = 0
+# - FSH.mIU.mL. > 4000
+# - LH.mIU.mL. > 500
+# - FSH.LH > 500
+# - TSH.mIU.L. > 50 et AMH.ng.mL. > 50 (valeur ~65 : pas sûr si c'est problématique)
+# - Vit.D3..ng.mL. > 1000
+# - RBS.mg.dl. > 200 (pas sûr)
+# - BP._Systolic..mmHg. < 60
+# - BP._Diastolic..mmHg. < 40
+
+problematic_indices <- unique(c(
+  problematic_indices,
+  which(df$Pulse.rate.bpm. < 40),
+  which(df$Cycle.length.days. == 0),
+  which(df$FSH.mIU.mL. > 4000),
+  which(df$LH.mIU.mL. > 500),
+  which(df$FSH.LH > 300),
+  # which(df$TSH.mIU.L. > 50 & df$AMH.ng.mL. > 50),
+  which(df$Vit.D3..ng.mL. > 1000),
+  # which(df$RBS.mg.dl. > 200),
+  which(df$BP._Systolic..mmHg. < 60),
+  which(df$BP._Diastolic..mmHg. < 40)
+))
+
+cat("Nombre d'observations aberrantes détectées :", length(problematic_indices), "\n")
+
+# Suppression des observations problématiques
+if (length(problematic_indices) > 0) {
+  cat("Suppression de", length(problematic_indices),
+      "observations avec valeurs aberrantes.\n")
+  df <- df[-problematic_indices, ]
+}
+
+
+
+```{r boxplots_after_outliers}
+
+# Boxplots des variables numériques après suppression des valeurs aberrantes
+
+par(mfrow = c(3, 3))
+numeric_vars <- sapply(df, is.numeric)
+
+for (var in names(df)[numeric_vars]) {
+  boxplot(df[[var]],
+          main = paste("Boxplot de", var),
+          ylab = var,
+          col = "lightgreen")
+}
+
+par(mfrow = c(1,1))
+
+
+
+```{r histograms_after_outliers}
+
+# Distributions des variables numériques
+# PRG.ng.mL : valeur très élevée chez une patiente enceinte.
+
+par(mfrow = c(3, 3))
+numeric_vars <- sapply(df, is.numeric)
+
+for (var in names(df)[numeric_vars]) {
+  hist(df[[var]],
+       main = paste("Histogramme de", var),
+       xlab = var,
+       col = "lightblue",
+       border = "black")
+}
+
+par(mfrow = c(1,1))
+
+
+
+```{r countplots_categorical}
+
+# Countplot des variables catégorielles
+
+par(mfrow = c(3, 3))
+categorical_vars <- sapply(df, is.factor)
+
+for (var in names(df)[categorical_vars]) {
+  plot(df[[var]],
+       main = paste("Countplot de", var),
+       xlab = var,
+       col = "lightcoral")
+}
+
+par(mfrow = c(1,1))
+
+
+
+```{r correlation_matrix}
+
+# Corrélation entre variables numériques
+
+library(corrplot)
+
+numeric_data <- df[, sapply(df, is.numeric)]
+cor_matrix <- cor(numeric_data)
+
+corrplot(cor_matrix,
+         method = "color",
+         type = "upper",
+         tl.col = "black",
+         tl.srt = 45,
+         title = "Matrice de Corrélation des Variables Numériques",
+         mar = c(0,0,1,0))
+
+
+
+```{r countplots_with_pcos}
+
+# Countplot des variables catégorielles avec PCOS comme couleur
+
+library(ggplot2)
+
+categorical_vars <- names(df)[sapply(df, is.factor)]
+
+for (var in categorical_vars) {
+  p <- ggplot(df, aes_string(x = var, fill = "PCOS..Y.N.")) +
+    geom_bar(position = "stack") +
+    labs(title = paste("Countplot de", var, "par PCOS"),
+         x = var, y = "Count") +
+    theme_minimal()
+  print(p)
+}
+
+
+
+```{r correlation_with_pcos}
+
+# Variables qualitatives expliquant PCOS :
+# - Weight.gain.Y.N.
+# - Hair.growth.Y.N.
+# - Skin.darkening..Y.N.
+# - Hair.loss.Y.N. (dans une moindre mesure)
+# - Pimples.Y.N.
+# - Cycle.R.I.
+# - Fast.food..Y.N.
+# - Reg.Exercise.Y.N.
+
+# Corrélation entre variables numériques et PCOS
+
+library(reshape2)
+
+numeric_data$PCOS..Y.N. <- as.numeric(df$PCOS..Y.N.) - 1
+melted_cor <- melt(cor(numeric_data))
+
+# garder uniquement les corrélations AVEC PCOS (Var2)
+# en excluant la corrélation de PCOS avec elle-même (Var1)
+
+plot_data <- melted_cor[melted_cor$Var2 == "PCOS..Y.N." &
+                          melted_cor$Var1 != "PCOS..Y.N.", ]
+
+ggplot(plot_data,
+       aes(x = reorder(Var1, value), y = value)) +
+  geom_bar(stat = "identity", fill = "steelblue") +
+  coord_flip() +
+  labs(title = "Corrélation des Variables Numériques avec PCOS",
+       x = "Variables", y = "Corrélation") +
+  theme_minimal()
+
+
+```{r pca_plot}
+
+# PCA dans le premier plan
+
+pca <- prcomp(numeric_data[, names(numeric_data) != "PCOS..Y.N."],
+              center = TRUE, scale. = TRUE)
+
+pca_data <- data.frame(pca$x, PCOS = df$PCOS..Y.N.)
+
+ggplot(pca_data,
+       aes(x = PC1, y = PC2, color = PCOS)) +
+  geom_point(alpha = 0.7) +
+  labs(title = "PCA des Variables Numériques",
+       x = "PC1", y = "PC2") +
+  theme_minimal()
+
+
+
+```{r fda_plot}
+
+# FDA
+
+fda_model <- lda(PCOS..Y.N. ~ ., data = df)
+fda_data <- data.frame(predict(fda_model)$x, PCOS = df$PCOS..Y.N.)
+
+ggplot(fda_data,
+       aes(x = LD1, color = PCOS)) +
+  geom_density() +
+  labs(title = "FDA des Variables Numériques (1D représenté par des densités)",
+       x = "LD1", y = "Densité") +
+  theme_minimal()
+
+
+
+
