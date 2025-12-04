@@ -55,7 +55,7 @@ str(pcos)
 
 # --------------------------- Visualisations ---------------------------
 
-# # Boxplots des variables numériques
+# # Boxplots
 # pdf("figures/pcos/boxplots_variables.pdf")
 # par(mfrow = c(3, 3))
 # numeric_vars <- sapply(pcos, is.numeric)
@@ -199,6 +199,6 @@ fda_data <- data.frame(predict(fda_model)$x, PCOS = pcos$PCOS..Y.N.)
 pdf("figures/pcos/fda_plot.pdf")
 ggplot(fda_data, aes(x = LD1, color = PCOS)) +
   geom_density() +
-  labs(title = "FDA des Variables Numériques (1D représenté par des densités)", x = "LD1", y = "Densité") +
+  labs(title = "FDA (1D représenté par des densités)", x = "LD1", y = "Densité") +
   theme_minimal()
 dev.off()
