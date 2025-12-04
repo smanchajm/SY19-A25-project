@@ -67,7 +67,7 @@ cat("OK -", length(test_pred), "prédictions\n\n")
 
 cat("=== CRÉATION DU FICHIER .RData POUR CLASSIFICATION ===\n\n")
 
-library(MASS)
+library(klaR)
 
 # Chargement des données
 data_path_clas <- "data/simulated_data/TP5_a25_clas_app.txt"
@@ -75,55 +75,38 @@ data_clas <- read.table(data_path_clas, header = TRUE, sep = " ", quote = "\"")
 
 cat("Données chargées:", nrow(data_clas), "observations\n\n")
 
-# Préparation des données
-vars_categorical <- c("X46", "X47", "X48", "X49", "X50")
-
-# Convertir variables catégorielles en numérique (évite problème nouveaux niveaux)
-for (var in vars_categorical) {
-  data_clas[[var]] <- as.numeric(as.character(data_clas[[var]]))
-}
-
 data_clas$y <- as.factor(data_clas$y)
 levels(data_clas$y) <- make.names(levels(data_clas$y))
 
-X_fisher <- data_clas[, -which(names(data_clas) == "y")]
-y_fisher <- data_clas$y
-
 cat("Distribution des classes:\n")
-print(table(y_fisher))
+print(table(data_clas$y))
 
-data_fisher <- cbind(X_fisher, y = y_fisher)
+# === RDA (REGULARIZED DISCRIMINANT ANALYSIS) ===
 
-# === PIPELINE FISHER FDA + QDA ===
+cat("\nEntraînement du modèle RDA...\n")
 
-# Étape 1: Fisher FDA (LDA classique) pour réduction de dimensionnalité
-cat("\nEntraînement du modèle Fisher FDA (LDA classique)...\n")
+# Hyperparamètres optimaux trouvés via grid search dans le notebook
+# Source: RDA_Caret (create_rdata_caret.R)
+# Accuracy CV moyenne: 0.672, SD: 0.0054
+# Choix: λ=0.4 (régularisation équilibrée) pour meilleure généralisation
+best_lambda <- 0.4
+best_gamma <- 0.5
+
+cat("Hyperparamètres utilisés (du notebook):\n")
+cat("  Lambda:", best_lambda, "\n")
+cat("  Gamma:", best_gamma, "\n\n")
+
+# Entraîner le modèle RDA final sur TOUTES les données avec les meilleurs paramètres
+cat("Entraînement du modèle RDA final sur toutes les données...\n")
 set.seed(2025)
-fisher_fda_model <- lda(y ~ ., data = data_fisher)
+class_model <- rda(y ~ ., data = data_clas, lambda = best_lambda, gamma = best_gamma)
 
-# Extraire les composantes discriminantes
-fisher_scores <- predict(fisher_fda_model)$x
-data_fisher_qda <- data.frame(fisher_scores, y = data_fisher$y)
-
-cat("Nombre de composantes Fisher FDA:", ncol(fisher_scores), "\n")
-
-# Étape 2: QDA sur les composantes Fisher FDA
-cat("Entraînement du modèle QDA sur composantes Fisher FDA...\n")
-qda_model <- qda(y ~ ., data = data_fisher_qda)
-
-class_model <- qda_model
-
-# Fonction classifieur avec pipeline Fisher FDA + QDA
+# Fonction classifieur avec RDA
 classifieur <- function(test_set) {
-  library(MASS)
+  library(klaR)
 
-  # Étape 1: Transformer avec Fisher FDA (LDA)
-  fisher_test_scores <- predict(fisher_fda_model, newdata = test_set)$x
-  fisher_test_df <- as.data.frame(fisher_test_scores)
-  colnames(fisher_test_df) <- colnames(data_fisher_qda)[1:(ncol(data_fisher_qda)-1)]
-
-  # Étape 2: Prédire avec QDA
-  preds <- predict(class_model, newdata = fisher_test_df)$class
+  # Prédire avec RDA
+  preds <- predict(class_model, newdata = test_set)$class
   as.factor(gsub("^X", "", as.character(preds)))
 }
 
@@ -135,6 +118,7 @@ cat("OK -", length(test_pred_clas), "prédictions\n\n")
 # Sauvegarde
 cat("Sauvegarde dans env.RData...\n")
 save("pls_model", "lasso_pls_model", "n_comp_pls", "regresseur",
-     "fisher_fda_model", "data_fisher_qda", "class_model", "classifieur",
+     "class_model", "classifieur",
+     "best_lambda", "best_gamma",
      file = "env.RData")
 cat("Terminé !\n")
