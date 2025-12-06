@@ -1,8 +1,8 @@
 ---
 title: "Analyse_PCOS"
 output:
-  html_document: default
   pdf_document: default
+  html_document: default
 ---
 
 # Analyse
@@ -33,6 +33,7 @@ Finalement, le dataset est globalement propre : très peu de valeurs manquantes,
 Les variables biologiques présentent des distributions parfois asymétriques, ce qui est normal dans des mesures réelles (surtout pour les marqueurs hormonaux).
 
 ```{r setup, include=FALSE}
+
 knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
 
 library(dplyr)
@@ -44,6 +45,7 @@ library(knitr)
 library(tidyverse)
 library(MASS)
 
+```
 
 # Chargement des données
 
@@ -53,11 +55,11 @@ df=as.data.frame(df)
 
 head(df)
 dim(df)
-
+```
 
 ```{r cols}
 names(df)
-
+```
 
 ```{r metadata}
 target_var <- "PCOS..Y.N."
@@ -68,6 +70,7 @@ categorical_vars <- names(df)[sapply(df, function(x) is.character(x) || is.facto
 
 str(df, list.len = 20)
 head(df)
+```
 
 ## Contrôle qualité
 
@@ -77,7 +80,7 @@ cat("Nombre de doublons :", sum(duplicated(df)), "\n")
 
 cat("Variables numériques :", sum(sapply(df, is.numeric)), "/", ncol(df), "\n")
 cat("Variables catégorielles :", sum(sapply(df, function(x) is.character(x) || is.factor(x))), "/", ncol(df), "\n")
-
+```
 
 ```{r target_summary}
 y_factor <- factor(df[[target_var]])
@@ -88,7 +91,7 @@ target_props <- target_counts %>%
   mutate(Proportion = round(Effectif / sum(Effectif), 3))
 
 kable(target_props, caption = "Répartition de la variable cible")
-
+```
 
 ```{r target_plot}
 ggplot(target_counts, aes(x = Classe, y = Effectif, fill = Classe)) +
@@ -100,6 +103,8 @@ ggplot(target_counts, aes(x = Classe, y = Effectif, fill = Classe)) +
     y = "Effectif"
   ) +
   theme_minimal()
+```
+
 ```{r numeric_summary}
 numeric_stats <- map_df(numeric_vars, ~{
   v <- df[[.x]]
@@ -116,6 +121,8 @@ numeric_stats <- map_df(numeric_vars, ~{
 kable(numeric_stats, digits = 3,
       caption = "Statistiques descriptives des variables numériques (PCOS)")
 
+```
+
 ```{r numeric_histograms, fig.width=12, fig.height=12}
 op <- par(mfrow = c(7, 7), mar = c(2, 2, 2, 1))
 
@@ -128,6 +135,7 @@ for (var in numeric_vars) {
 }
 
 par(op)
+```
 
 ```{r data_correction}
 
@@ -180,6 +188,8 @@ if (dup_rows > 0) {
 cat("\nDimensions finales après correction :", dim(df), "\n")
 str(df)
 
+```
+
 ```{r boxplots_initial}
 
 # Boxplots des variables numérique
@@ -196,7 +206,7 @@ for (var in names(df)[numeric_vars]) {
 }
 
 par(mfrow = c(1,1))
-
+```
 
 
 
@@ -241,7 +251,7 @@ if (length(problematic_indices) > 0) {
       "observations avec valeurs aberrantes.\n")
   df <- df[-problematic_indices, ]
 }
-
+```
 
 
 ```{r boxplots_after_outliers}
@@ -259,7 +269,7 @@ for (var in names(df)[numeric_vars]) {
 }
 
 par(mfrow = c(1,1))
-
+```
 
 
 ```{r histograms_after_outliers}
@@ -279,7 +289,7 @@ for (var in names(df)[numeric_vars]) {
 }
 
 par(mfrow = c(1,1))
-
+```
 
 
 ```{r countplots_categorical}
@@ -297,7 +307,7 @@ for (var in names(df)[categorical_vars]) {
 }
 
 par(mfrow = c(1,1))
-
+```
 
 
 ```{r correlation_matrix}
@@ -316,7 +326,7 @@ corrplot(cor_matrix,
          tl.srt = 45,
          title = "Matrice de Corrélation des Variables Numériques",
          mar = c(0,0,1,0))
-
+```
 
 
 ```{r countplots_with_pcos}
@@ -335,7 +345,7 @@ for (var in categorical_vars) {
     theme_minimal()
   print(p)
 }
-
+```
 
 
 ```{r correlation_with_pcos}
@@ -370,7 +380,7 @@ ggplot(plot_data,
   labs(title = "Corrélation des Variables Numériques avec PCOS",
        x = "Variables", y = "Corrélation") +
   theme_minimal()
-
+```
 
 ```{r pca_plot}
 
@@ -387,7 +397,7 @@ ggplot(pca_data,
   labs(title = "PCA des Variables Numériques",
        x = "PC1", y = "PC2") +
   theme_minimal()
-
+```
 
 
 ```{r fda_plot}
@@ -403,7 +413,104 @@ ggplot(fda_data,
   labs(title = "FDA des Variables Numériques (1D représenté par des densités)",
        x = "LD1", y = "Densité") +
   theme_minimal()
+```
 
+# Feature Engineering
 
+Création de nouvelles variables dérivées à partir des observations de l'analyse exploratoire.
 
+```{r feature_engineering}
+
+# --- Variables hormonales : transformation log ---
+# Les distributions de FSH, LH, AMH, TSH sont asymétriques (right-skewed)
+# Une transformation log améliore la normalité et réduit l'impact des valeurs extrêmes
+
+df$log_FSH <- log1p(df$FSH.mIU.mL.)  # log(1+x) pour gérer les valeurs proches de 0
+df$log_LH <- log1p(df$LH.mIU.mL.)
+df$log_AMH <- log1p(df$AMH.ng.mL.)
+df$log_TSH <- log1p(df$TSH..mIU.L.)
+
+# --- Variables dérivées : comptages folliculaires ---
+# Total des follicules (somme gauche + droite)
+# Asymétrie folliculaire (différence absolue)
+
+df$Follicle_Total <- df$Follicle.No...L. + df$Follicle.No...R.
+df$Follicle_Asymmetry <- abs(df$Follicle.No...L. - df$Follicle.No...R.)
+
+# --- Seuil clinique AMH ---
+# AMH > 4 ng/mL est un indicateur de PCOS selon les critères médicaux
+df$AMH_High <- as.factor(ifelse(df$AMH.ng.mL. > 4, 1, 0))
+
+# --- Catégorisation IMC ---
+# Classification OMS : underweight (<18.5), normal (18.5-25), overweight (25-30), obese (>30)
+df$BMI_Category <- cut(df$BMI,
+                       breaks = c(-Inf, 18.5, 25, 30, Inf),
+                       labels = c("Underweight", "Normal", "Overweight", "Obese"))
+
+# --- Interactions médicalement pertinentes ---
+# BMI × AMH : l'obésité amplifie les effets hormonaux dans PCOS
+# Follicle Total × AMH : marqueurs combinés de réserve ovarienne
+
+df$BMI_AMH_interaction <- df$BMI * df$AMH.ng.mL.
+df$Follicle_AMH_interaction <- df$Follicle_Total * df$AMH.ng.mL.
+
+# Résumé des nouvelles variables
+cat("Feature engineering terminé.\n")
+cat("Nouvelles variables créées:\n")
+cat("  - Transformations log: log_FSH, log_LH, log_AMH, log_TSH\n")
+cat("  - Follicules: Follicle_Total, Follicle_Asymmetry\n")
+cat("  - Seuils cliniques: AMH_High, BMI_Category\n")
+cat("  - Interactions: BMI_AMH_interaction, Follicle_AMH_interaction\n")
+cat("\nDimensions finales:", dim(df), "\n")
+
+```
+
+```{r feature_visualization}
+
+# Visualisation rapide des nouvelles variables
+
+par(mfrow = c(2, 3))
+
+# Log transformations
+hist(df$log_AMH, main = "log(AMH)", col = "lightblue", xlab = "log(1 + AMH)")
+hist(df$log_FSH, main = "log(FSH)", col = "lightblue", xlab = "log(1 + FSH)")
+
+# Follicle total
+hist(df$Follicle_Total, main = "Follicle Total (L+R)", col = "lightgreen", xlab = "Total")
+
+# Interactions
+hist(df$BMI_AMH_interaction, main = "BMI × AMH", col = "lightcoral", xlab = "Interaction")
+
+# Catégories
+plot(df$BMI_Category, main = "BMI Categories", col = "orange", ylab = "Count")
+plot(df$AMH_High, main = "AMH > 4 ng/mL", col = "purple", ylab = "Count")
+
+par(mfrow = c(1, 1))
+
+```
+
+```{r feature_correlation_with_pcos}
+
+# Corrélation des nouvelles variables avec PCOS
+
+new_numeric_vars <- c("log_FSH", "log_LH", "log_AMH", "log_TSH",
+                      "Follicle_Total", "Follicle_Asymmetry",
+                      "BMI_AMH_interaction", "Follicle_AMH_interaction")
+
+new_data <- df[, new_numeric_vars]
+new_data$PCOS <- as.numeric(df$PCOS..Y.N.) - 1
+
+cor_new <- cor(new_data)
+melted_new <- melt(cor_new)
+
+plot_new <- melted_new[melted_new$Var2 == "PCOS" & melted_new$Var1 != "PCOS", ]
+
+ggplot(plot_new, aes(x = reorder(Var1, value), y = value)) +
+  geom_bar(stat = "identity", fill = "darkgreen") +
+  coord_flip() +
+  labs(title = "Corrélation des Nouvelles Variables avec PCOS",
+       x = "Variables", y = "Corrélation") +
+  theme_minimal()
+
+```
 
