@@ -1,0 +1,242 @@
+---
+output:
+  pdf_document: default
+  html_document: default
+---
+# Analyse
+
+Petit notebook d'analyse exploratoire du problèle de régression avec données simulées. On veut voir le type de variable que l'on veut prédire et nos variables prédictives, pour pouvoir ensuite adapter nos différents model
+
+## Pb de dimensionnalité
+
+Le premier problème qu'on remarque en ouvrant le dataset c'est la dimensionalité. On remarque qu'on a 100 variables explictives pour 500 observations.
+
+On a donc : - **Risque de sur-apprentissage** : Trop de paramètres par rapport aux données - **Malédiction de la dimensionnalité** : Les distances deviennent moins discriminantes - **Multicolinéarité potentielle** : Corrélations entre variables explicatives
+
+Il faudra donc prendre ce fait en compte pour rendre notre model plus simple afin de bien apprendre les relations importantes. Il faudra notamment utiliser la regularisation. Aussi réduire nos dimensions avec une PCA par exemple. On pourra utiliser des méthodes qui sont favorables à faire de la reg avec peu de données comme les Random forest ou xgboost.
+
+# Analyse Y
+
+En analysant rapidement la variable Y on remarque qu'elle semble être générée à partir d'une gaussienne centrée en zéro. Il sera ainsi important de prendre cet aspect en compte. Notament pour bien prédire les valeurs aux extrémités.
+
+# Variables X
+
+En faisant une etudes des corrélations et des colinéarités entre les variables prédictives on remarque que celles-ci sont peu corrélées entre elles.
+
+# Qualité des données
+
+Les données sont propres, aucunes val manquantes et pas trop d'outliers.
+
+------------------------------------------------------------------------
+
+# Chargement des packages et données
+
+```{r libraries}
+# Packages essentiels pour l'analyse
+library(tidyverse)      # Manipulation et visualisation
+library(corrplot)       # Matrices de corrélation
+library(knitr)          # Formatage des tableaux
+```
+
+```{r load_data}
+# Chargement des données
+data_path <- "./data/simulated_data/TP5_a25_reg_app.txt"
+data_reg <- read.table(data_path, header = TRUE, sep = " ", quote = "\"")
+
+# Affichage des premières informations
+cat("Dimensions du dataset:", dim(data_reg), "\n")
+cat("Nombre de variables explicatives:", ncol(data_reg) - 1, "\n")
+cat("Nombre d'observations:", nrow(data_reg), "\n")
+```
+
+# Structure et aperçu des données
+
+```{r data_structure}
+# Aperçu de la structure
+str(data_reg, list.len = 10)  # Limite l'affichage pour la lisibilité
+```
+
+```{r data_head}
+# Aperçu des données (5 premières variables + y)
+head(data_reg)
+```
+
+# Analyse de la variable cible (y)
+
+```{r target_analysis}
+# Statistiques descriptives de y
+summary_y <- summary(data_reg$y)
+print(summary_y)
+
+print(paste("Moyenne de y:", round(mean(data_reg$y), 3)))
+print(paste("Écart-type de y:", round(sd(data_reg$y), 3)))
+
+```
+
+```{r target_distribution}
+# Distribution de la variable cible
+
+p1 <- ggplot(data_reg, aes(x = y)) +
+  geom_histogram(bins = 30, fill = "steelblue", alpha = 0.7, color = "black") +
+  geom_density(aes(y = ..density.. * nrow(data_reg) * diff(range(data_reg$y))/30), color = "red", size = 1) + labs(title = "Distribution de la variable y", x = "Valeur de y", y = "Fréquence") + theme_minimal()
+
+p2 <- ggplot(data_reg, aes(sample = y)) +
+  stat_qq() +
+  stat_qq_line(color = "red") +
+  labs(title = "Q-Q Plot de y",
+       x = "Quantiles théoriques", y = "Quantiles observés") +
+  theme_minimal()
+
+gridExtra::grid.arrange(p1, p2, ncol = 2)
+```
+
+La variable cible y semble suivre une distribution normale de moyenne 17.693 et d'écart-type 61.987. Le Q-Q plot confirme cette hypothèse avec des points proches de la diagonale.
+
+# Analyse des variables explicatives
+
+## Contrôle qualité des données
+
+```{r data_quality}
+# Vérifications rapides
+cat("Valeurs manquantes:", sum(is.na(data_reg)), "\n")
+cat("Variables numériques:", sum(sapply(data_reg, is.numeric)), "/", ncol(data_reg), "\n")
+cat("Doublons:", sum(duplicated(data_reg)), "\n")
+```
+
+## Aperçu des variables explicatives
+
+```{r variables_overview}
+# Statistiques générales sur toutes les variables X
+vars_stats <- data_reg %>%
+  select(starts_with("X")) %>%
+  summarise(
+    Moyenne_des_moyennes = round(mean(sapply(., mean)), 3),
+    Moyenne_des_écarts_types = round(mean(sapply(., sd)), 3),
+    Min_global = round(min(sapply(., min)), 3),
+    Max_global = round(max(sapply(., max)), 3)
+  )
+
+kable(vars_stats, caption = "Statistiques globales des 100 variables explicatives")
+```
+
+```{r sample_distributions}
+# Distribution de 4 variables aléatoires
+set.seed(123)
+sample_vars <- paste0("X", sample(1:100, 4))
+
+data_reg %>%
+  select(all_of(sample_vars)) %>%
+  gather(key = "Variable", value = "Value") %>%
+  ggplot(aes(x = Value)) +
+  geom_histogram(bins = 15, fill = "lightblue", alpha = 0.7) +
+  facet_wrap(~Variable, scales = "free") +
+  labs(title = "Distribution de 4 variables explicatives (échantillon)") +
+  theme_minimal()
+```
+
+*Remarque:* Les variables explicatives semblent semblent être toutes générées à partir d'une distribution uniforme entre 0 et 10. En effectuant un test de Kolmogorov-Smirnov pour chaque variable, on confirme cette hypothèse pour 94 variables sur 100 au seuil 0,05. Sur la base des distributions observées, on admettra que les 6 autres variables sont également uniformes.
+
+```{r ks_tests}
+## Tests de Kolmogorov-Smirnov pour les 100 variables
+
+### H0 : la variable suit une loi uniforme sur [0;10]
+
+var_to_pvalue <- data.frame(
+  variable = character(),
+  D_statistic = numeric(),
+  p_value = numeric()
+)
+for (i in 1:100) {
+  var_name <- paste0("X", i)
+  ks_result <- ks.test(data_reg[[var_name]], "punif", min = 0, max = 10)
+  print(paste("KS test for", var_name, ": D =", ks_result$statistic, ", p-value =", ks_result$p.value))
+  var_to_pvalue <- rbind(var_to_pvalue, data.frame(
+    variable = var_name,
+    D_statistic = ks_result$statistic,
+    p_value = ks_result$p.value
+  ))
+}
+
+### Pick the variables withp-values under a certain threshold (e.g., 0.05)
+threshold <- 0.05
+(significant_vars <- var_to_pvalue[
+  var_to_pvalue$p_value < threshold,
+]$variable)
+
+print(paste("Variables rejetant H0 au seuil", threshold, ":", paste(significant_vars, collapse = ", ")))
+
+# Plot histograms for significant variables
+par(mfrow = c(2, 3)) # Grille 2x3 pour 6 graphiques
+for (var in significant_vars) {
+  hist(data_reg[[var]], main = paste("Histogram of", var), xlab = var, breaks = 10, col = "lightblue")
+}
+par(mfrow = c(1, 1)) # Réinitialiser la grille
+```
+
+# Analyse des corrélations
+
+## Corrélation avec la variable cible
+
+```{r correlation_target}
+# Corrélation de toutes les variables avec y
+cor_with_y <- data_reg %>%
+  select(-y) %>%
+  map_dbl(~cor(., data_reg$y)) %>%
+  data.frame(Variable = names(.), Correlation = .) %>%
+  arrange(desc(abs(Correlation)))
+
+# Top 10 des variables les plus corrélées avec y
+top_cor <- head(cor_with_y, 10)
+kable(top_cor, digits = 3, caption = "Top 10 des variables les plus corrélées avec y")
+```
+
+```{r correlation_plot}
+# Graphique des corrélations avec y
+cor_with_y %>%
+  mutate(Variable = factor(Variable, levels = Variable[order(Correlation)])) %>%
+  ggplot(aes(x = Variable, y = Correlation)) +
+  geom_col(fill = ifelse(cor_with_y$Correlation > 0, "steelblue", "red"), alpha = 0.7) +
+  coord_flip() +
+  labs(title = "Corrélation des variables explicatives avec y",
+       x = "Variables", y = "Corrélation") +
+  theme_minimal() +
+  theme(axis.text.y = element_text(size = 6))
+```
+
+## Corrélations entre variables X
+
+On peut direct remarquer que les variables X donc explicatives ne sont que très peu corélées entre elles on on une normale centrée en 0 avec très peu de couples ayant des corrélations supérieures à 0.1 en valeur absolue.
+
+```{r intercorrelations}
+# Analyse des corrélations entre variables X (multicolinéarité)
+cor_matrix_X <- data_reg %>%
+  select(starts_with("X")) %>%
+  cor()
+cor_values <- cor_matrix_X[upper.tri(cor_matrix_X)]
+
+# Distribution des corrélations
+data.frame(Correlation = cor_values) %>%
+  ggplot(aes(x = Correlation)) +
+  geom_histogram(bins = 30, fill = "orange", alpha = 0.7) +
+  labs(title = "Distribution des corrélations entre variables explicatives",
+       x = "Corrélation", y = "Fréquence") +
+  theme_minimal()
+```
+
+## Relations avec la variable cible
+
+```{r best_predictors}
+# Graphiques pour les 15 meilleures variables prédictives
+top_vars <- head(cor_with_y$Variable, 15)
+
+for(var in top_vars) {
+  p <- ggplot(data_reg, aes_string(x = var, y = "y")) +
+    geom_point(alpha = 0.5, color = "steelblue") +
+    geom_smooth(method = "lm", color = "red", se = TRUE) +
+    labs(title = paste("Relation y vs", var,
+                      "(r =", round(cor(data_reg[[var]], data_reg$y), 3), ")"),
+         x = var, y = "y") +
+    theme_minimal()
+  print(p)
+}
+```
