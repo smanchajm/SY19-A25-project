@@ -1,8 +1,8 @@
 ---
 title: "Modélisation PCOS - Classification Binaire"
 output:
-  pdf_document: default
   html_document: default
+  pdf_document: default
 ---
 
 # Modélisation PCOS
@@ -30,6 +30,9 @@ library(reshape2)
 library(knitr)
 library(randomForest)
 library(pROC)
+library(kernlab)  
+library(klaR)     
+
 
 # Seed pour reproductibilité
 set.seed(2025)
@@ -440,67 +443,199 @@ importance_table <- importance_table[order(-importance_table$Overall), ]
 cat("\nTop 10 variables les plus importantes:\n")
 print(kable(head(importance_table, 10), row.names = FALSE, digits = 2))
 ```
+```{r prepare_model_matrix}
+# === PRÉPARATION DES DONNÉES ===
 
-# 8. Évaluation Finale sur Test Set
+# On garde df_model mais on crée une version numérique (pour SVM, KNN, etc.)
+df_numeric <- df_model
 
-```{r test_evaluation}
-# --- Évaluation des 3 modèles sur le Test Set ---
-
-cat("=== ÉVALUATION SUR TEST SET (20% des données) ===\n\n")
-
-# Fonction pour évaluer un modèle sur test
-evaluate_on_test <- function(model, model_name) {
-  cat("---", model_name, "---\n")
-
-  # Prédictions sur test
-  pred_test <- predict(model, newdata = test_data)
-
-  # Confusion matrix
-  cm_test <- confusionMatrix(pred_test, test_data$PCOS, positive = "Yes")
-
-  # Afficher matrice
-  print(cm_test$table)
-  cat("\n")
-
-  # Métriques clés
-  metrics <- cm_test$byClass[c("Sensitivity", "Specificity", "Balanced Accuracy",
-                               "Pos Pred Value", "Neg Pred Value")]
-  print(metrics)
-
-  # ROC-AUC
-  pred_prob <- predict(model, newdata = test_data, type = "prob")
-  roc_test <- roc(test_data$PCOS, pred_prob$Yes, levels = rev(levels(test_data$PCOS)), quiet = TRUE)
-  cat("\nROC-AUC:", round(as.numeric(auc(roc_test)), 4), "\n")
-
-  cat("\n\n")
-
-  return(cm_test$byClass["Balanced Accuracy"])
+# Convertir facteurs en numeric (sauf PCOS)
+for (v in names(df_numeric)) {
+  if (v != "PCOS" && is.factor(df_numeric[[v]])) {
+    df_numeric[[v]] <- as.numeric(as.character(df_numeric[[v]]))
+  }
 }
 
-# Évaluer chaque modèle
-ba_logistic_test <- evaluate_on_test(model_logistic, "Logistic Regression")
-ba_rf_test <- evaluate_on_test(model_rf, "Random Forest")
-ba_lda_test <- evaluate_on_test(model_lda, "LDA")
 
-# Comparaison CV vs Test
-cat("=== COMPARAISON CV (Train) vs TEST ===\n\n")
+# 7. KNN
 
-comparison_df <- data.frame(
-  Modèle = c("Logistic", "Random Forest", "LDA"),
-  BA_CV_Train = c(
-    mean(results_baseline$values$`Logistic~BalancedAccuracy`),
-    mean(results_baseline$values$`RandomForest~BalancedAccuracy`),
-    mean(results_baseline$values$`LDA~BalancedAccuracy`)
-  ),
-  BA_Test = c(ba_logistic_test, ba_rf_test, ba_lda_test)
+
+```{r model_knn}
+cat("=== Modèle KNN ===\n")
+
+set.seed(2025)
+
+model_knn <- train(
+  PCOS ~ .,
+  data = df_numeric,
+  method = "knn",
+  trControl = cv_control,
+  metric = "BalancedAccuracy",
+  preProcess = c("center", "scale"),  # KNN OBLIGATOIRE
+  tuneLength = 15                    # test de plusieurs k
 )
 
-comparison_df$Difference <- comparison_df$BA_Test - comparison_df$BA_CV_Train
+cat("\nRésultats KNN :\n")
+print(model_knn$results)
 
-print(comparison_df)
 
-cat("\n")
-cat("Note: Si Difference < 0, le modèle sur-apprend (overfitting)\n")
-cat("      Si Difference ≈ 0, bon équilibre biais-variance\n")
-cat("      Si Difference > 0, le modèle généralise mieux que prévu\n")
-```
+#8. Naive Bayes
+
+```{r model_nb}
+cat("=== Modèle Naive Bayes ===\n")
+
+set.seed(2025)
+
+model_nb <- train(
+  PCOS ~ .,
+  data = df_numeric,
+  method = "naive_bayes",
+  trControl = cv_control,
+  metric = "BalancedAccuracy",
+  tuneLength = 10
+)
+
+cat("\nRésultats Naive Bayes:\n")
+print(model_nb$results)
+
+# Ridge Logistic Regression (alpha = 0)
+
+
+```{r model_ridge}
+cat("=== Modèle Ridge Logistic Regression ===\n")
+
+set.seed(2025)
+
+model_ridge <- train(
+  PCOS ~ .,
+  data = df_numeric,
+  method = "glmnet",
+  trControl = cv_control,
+  metric = "BalancedAccuracy",
+  tuneGrid = expand.grid(
+    alpha = 0,                 # RIDGE
+    lambda = 10^seq(-3, 2, length = 30)
+  )
+)
+
+cat("\nRésultats Ridge:\n")
+print(model_ridge$results)
+
+#9. Lasso Logistic Regression (alpha = 1)
+
+```{r model_lasso}
+cat("=== Modèle Lasso ===\n")
+
+set.seed(2025)
+
+model_lasso <- train(
+  PCOS ~ .,
+  data = df_numeric,
+  method = "glmnet",
+  trControl = cv_control,
+  metric = "BalancedAccuracy",
+  tuneGrid = expand.grid(
+    alpha = 1,                    # LASSO
+    lambda = 10^seq(-3, 2, length = 30)
+  )
+)
+
+cat("\nRésultats Lasso:\n")
+print(model_lasso$results)
+
+# 10. Elastic Net
+
+```{r model_elasticnet}
+cat("=== Elastic Net ===\n")
+
+set.seed(2025)
+
+model_en <- train(
+  PCOS ~ .,
+  data = df_numeric,
+  method = "glmnet",
+  trControl = cv_control,
+  metric = "BalancedAccuracy",
+  tuneLength = 20       # explore différents (alpha, lambda)
+)
+
+cat("\nRésultats Elastic Net :\n")
+print(model_en$results)
+
+# 11. SVM Linéaire
+
+```{r model_svm_linear}
+cat("=== SVM Linéaire ===\n")
+
+set.seed(2025)
+
+model_svm_linear <- train(
+  PCOS ~ .,
+  data = df_numeric,
+  method = "svmLinear",
+  trControl = cv_control,
+  metric = "BalancedAccuracy",
+  preProcess = c("center", "scale")
+)
+
+cat("\nRésultats SVM Linéaire :\n")
+print(model_svm_linear$results)
+
+# 12. SVM RBF 
+
+```{r model_svm_rbf}
+cat("=== SVM RBF ===\n")
+
+set.seed(2025)
+
+model_svm_rbf <- train(
+  PCOS ~ .,
+  data = df_numeric,
+  method = "svmRadial",
+  trControl = cv_control,
+  metric = "BalancedAccuracy",
+  preProcess = c("center", "scale"),
+  tuneLength = 10
+)
+
+cat("\nRésultats SVM RBF :\n")
+print(model_svm_rbf$results)
+
+#13. GBM
+```{r model_gbm}
+cat("=== GBM ===\n")
+
+set.seed(2025)
+
+model_gbm <- train(
+  PCOS ~ .,
+  data = df_numeric,
+  method = "gbm",
+  trControl = cv_control,
+  metric = "BalancedAccuracy",
+  verbose = FALSE,
+  tuneLength = 10
+)
+
+cat("\nRésultats GBM :\n")
+print(model_gbm$results)
+
+# 14. XGBoost
+
+```{r model_xgb}
+cat("=== XGBoost ===\n")
+
+set.seed(2025)
+
+model_xgb <- train(
+  PCOS ~ .,
+  data = df_numeric,
+  method = "xgbTree",
+  trControl = cv_control,
+  metric = "BalancedAccuracy",
+  tuneLength = 15
+)
+
+cat("\nRésultats XGBoost :\n")
+print(model_xgb$results)
+
