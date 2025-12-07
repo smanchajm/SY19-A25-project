@@ -22,24 +22,42 @@ library(mda)
 ```
 
 ```{r load_data}
-data_path <- "./data/simulated_data/TP5_a25_clas_app.txt"
+data_path <- "../data/simulated_data/TP5_a25_clas_app.txt"
 data_clas <- read.table(data_path, header = TRUE, sep = " ", quote = "\"")
 
-vars_categorical <- c("X46", "X47", "X48", "X49", "X50")
-data_clas[vars_categorical] <- lapply(data_clas[vars_categorical], as.factor)
+
 data_clas$y <- as.factor(data_clas$y)
 levels(data_clas$y) <- make.names(levels(data_clas$y))
+```
+
+# Split Train/Test
+
+```{r train_test_split}
+# Split stratifié 80/20 AVANT toute transformation
+set.seed(2025)
+trainIndex <- createDataPartition(data_clas$y, p = 0.8, list = FALSE)
+data_train <- data_clas[trainIndex, ]
+data_test <- data_clas[-trainIndex, ]
+
+cat("Train:", dim(data_train), "\n")
+cat("Test:", dim(data_test), "\n")
+cat("\nDistribution Train:\n")
+print(prop.table(table(data_train$y)))
+cat("\nDistribution Test:\n")
+print(prop.table(table(data_test$y)))
 ```
 
 # PCA
 
 ```{r pca_preprocessing}
-X <- data_clas[, -which(names(data_clas) == "y")]
-y <- data_clas$y
+# PCA sur Train uniquement
+X_train <- data_train[, -which(names(data_train) == "y")]
+y_train <- data_train$y
 
-X_matrix <- model.matrix(~ . - 1, data = X)
-X_scaled <- scale(X_matrix)
-pca_result <- prcomp(X_scaled, center = FALSE, scale. = FALSE)
+X_matrix_train <- model.matrix(~ . - 1, data = X_train)
+
+# PCA avec scaling intégré
+pca_result <- prcomp(X_matrix_train, center = TRUE, scale. = TRUE)
 
 variance_explained <- summary(pca_result)$importance[2, ]
 cumulative_variance <- cumsum(variance_explained)
@@ -47,8 +65,21 @@ cumulative_variance <- cumsum(variance_explained)
 n_comp_95 <- which(cumulative_variance >= 0.95)[1]
 n_comp_final <- min(n_comp_95, 15)
 
-X_pca <- as.data.frame(pca_result$x[, 1:n_comp_final])
-data_pca <- cbind(X_pca, y = y)
+# Extraire composantes PCA pour Train
+X_pca_train <- as.data.frame(pca_result$x[, 1:n_comp_final])
+data_pca_train <- cbind(X_pca_train, y = y_train)
+
+# Appliquer la MÊME transformation PCA au Test
+X_test <- data_test[, -which(names(data_test) == "y")]
+y_test <- data_test$y
+X_matrix_test <- model.matrix(~ . - 1, data = X_test)
+
+
+# Appliquer la transformation PCA (predict gère le scaling automatiquement)
+X_pca_test <- as.data.frame(predict(pca_result, newdata = X_matrix_test)[, 1:n_comp_final])
+data_pca_test <- cbind(X_pca_test, y = y_test)
+
+cat("Composantes PCA retenues:", n_comp_final, "\n")
 ```
 
 # CV
@@ -130,31 +161,31 @@ log_grid <- expand.grid(
   alpha = 0,
   lambda = c(0.001, 0.01, 0.1, 1, 10)
 )
-log_res <- run_model_multiseed("glmnet", data_pca, log_grid)
+log_res <- run_model_multiseed("glmnet", data_pca_train, log_grid)
 fit_logistic <- log_res$best
 ```
 
 ## LDA
 
 ```{r lda}
-lda_res <- run_model_multiseed("lda", data_pca)
+lda_res <- run_model_multiseed("lda", data_pca_train)
 fit_lda <- lda_res$best
 ```
 
 ## QDA
 
 ```{r qda}
-qda_res <- run_model_multiseed("qda", data_pca)
+qda_res <- run_model_multiseed("qda", data_pca_train)
 fit_qda <- qda_res$best
 ```
 
-## Random Forest 
+## Random Forest
 
 ```{r rf_model}
 
 rf_res <- run_model_multiseed(
   method_name = "rf",
-  data = data_pca,
+  data = data_pca_train,
   grid = expand.grid(
     mtry = 15
   )
@@ -171,9 +202,9 @@ fit_rf <- rf_res$best
 ```
 ## FDA
 ``` {r fda_model}
-# Features + target
-X_fda <- data_clas[, -which(names(data_clas) == "y")]
-y_fda <- as.factor(data_clas$y)
+# Features + target (sur Train uniquement)
+X_fda <- data_train[, -which(names(data_train) == "y")]
+y_fda <- as.factor(data_train$y)
 
 # S'assurer que les niveaux sont des noms valides
 levels(y_fda) <- make.names(levels(y_fda))
@@ -243,19 +274,6 @@ ggplot(data_fda_qda, aes(x = X1, y = X2, color = y)) +
 
 
 ```
-```{r scaling}
-data_fda_scaled <- data.frame(scale(data_fda[, -ncol(data_fda)]), y = data_fda$y)
-
-set.seed(2025)
-fda_model_scaled <- fda(y ~ ., data = data_fda_scaled, degree = 1, nprune = 10)
-
-scores_scaled <- predict(fda_model_scaled, type = "variates")
-df_scaled <- data.frame(scores_scaled, y = data_fda$y)
-
-qda_scaled <- run_model_multiseed("qda", df_scaled)
-print(qda_scaled$mean_acc)
-
-```
 
 ## QDA on Fisher FDA (LDA du cours)
 ```{r fisher_fda_qda}
@@ -287,85 +305,90 @@ cat("Accuracy moyenne QDA sur Fisher FDA :", round(qda_fisher_res$mean_acc, 4), 
 ```{r rda_manual_cv}
 # RDA = compromis entre LDA (lambda=1) et QDA (lambda=0)
 # Avec régularisation gamma pour shrinkage vers identité
-
-library(klaR)
-
-# RDA sur données numériques
-data_clas_numeric_rda <- data_clas
-vars_categorical <- c("X46", "X47", "X48", "X49", "X50")
-for (var in vars_categorical) {
-  data_clas_numeric_rda[[var]] <- as.numeric(as.character(data_clas_numeric_rda[[var]]))
-}
-
-# Grilles de paramètres
-lambda_vals <- seq(0, 1, by = 0.2)
-gamma_vals <- seq(0, 1, by = 0.2)
-
-# Stockage des résultats
-results_rda_manual <- data.frame()
-
-cat("Évaluation manuelle RDA avec", length(lambda_vals) * length(gamma_vals), "combinaisons...\n")
-
-for (lam in lambda_vals) {
-  for (gam in gamma_vals) {
-    accs <- c()
-
-    for (s in seeds) {
-      set.seed(s)
-      folds <- createFolds(data_clas_numeric_rda$y, k = 5)
-      fold_accs <- c()
-
-      for (fold in folds) {
-        train_data <- data_clas_numeric_rda[-fold, ]
-        test_data <- data_clas_numeric_rda[fold, ]
-
-        rda_fit <- rda(y ~ ., data = train_data, lambda = lam, gamma = gam)
-        preds <- predict(rda_fit, newdata = test_data)$class
-        fold_accs <- c(fold_accs, mean(preds == test_data$y))
-      }
-
-      accs <- c(accs, mean(fold_accs))
-    }
-
-    results_rda_manual <- rbind(results_rda_manual, data.frame(
-      lambda = lam,
-      gamma = gam,
-      mean_acc = mean(accs),
-      sd_acc = sd(accs)
-    ))
-  }
-}
-
-# Meilleurs paramètres
-best_idx <- which.max(results_rda_manual$mean_acc)
-best_params <- results_rda_manual[best_idx, ]
-
-cat("Meilleure accuracy (CV manuelle):", round(best_params$mean_acc, 4), "\n")
-cat("Lambda optimal:", best_params$lambda, "\n")
-cat("Gamma optimal:", best_params$gamma, "\n")
-cat("Écart-type:", round(best_params$sd_acc, 4), "\n\n")
-
-# Entraîner le modèle final avec les meilleurs paramètres
-set.seed(2025)
-fit_rda_manual <- rda(y ~ ., data = data_clas_numeric_rda,
-                      lambda = best_params$lambda,
-                      gamma = best_params$gamma)
-
-# Créer un objet compatible avec caret pour la comparaison
-fit_rda_manual_caret <- train(
-  y ~ ., data = data_clas_numeric_rda,
-  method = "rda",
-  trControl = train_control,
-  tuneGrid = data.frame(lambda = best_params$lambda, gamma = best_params$gamma)
-)
+# 
+# library(klaR)
+# 
+# # RDA sur données numériques (Train uniquement)
+# data_clas_numeric_rda <- data_train
+# vars_categorical <- c("X46", "X47", "X48", "X49", "X50")
+# for (var in vars_categorical) {
+#   data_clas_numeric_rda[[var]] <- as.numeric(as.character(data_clas_numeric_rda[[var]]))
+# }
+# 
+# # Grilles de paramètres
+# lambda_vals <- seq(0, 1, by = 0.2)
+# gamma_vals <- seq(0, 1, by = 0.2)
+# 
+# # Stockage des résultats
+# results_rda_manual <- data.frame()
+# 
+# cat("Évaluation manuelle RDA avec", length(lambda_vals) * length(gamma_vals), "combinaisons...\n")
+# 
+# for (lam in lambda_vals) {
+#   for (gam in gamma_vals) {
+#     accs <- c()
+# 
+#     for (s in seeds) {
+#       set.seed(s)
+#       folds <- createFolds(data_clas_numeric_rda$y, k = 5)
+#       fold_accs <- c()
+# 
+#       for (fold in folds) {
+#         train_data <- data_clas_numeric_rda[-fold, ]
+#         test_data <- data_clas_numeric_rda[fold, ]
+# 
+#         rda_fit <- rda(y ~ ., data = train_data, lambda = lam, gamma = gam)
+#         preds <- predict(rda_fit, newdata = test_data)$class
+#         fold_accs <- c(fold_accs, mean(preds == test_data$y))
+#       }
+# 
+#       accs <- c(accs, mean(fold_accs))
+#     }
+# 
+#     results_rda_manual <- rbind(results_rda_manual, data.frame(
+#       lambda = lam,
+#       gamma = gam,
+#       mean_acc = mean(accs),
+#       sd_acc = sd(accs)
+#     ))
+#   }
+# }
+# 
+# # Meilleurs paramètres
+# best_idx <- which.max(results_rda_manual$mean_acc)
+# best_params <- results_rda_manual[best_idx, ]
+# 
+# cat("Meilleure accuracy (CV manuelle):", round(best_params$mean_acc, 4), "\n")
+# cat("Lambda optimal:", best_params$lambda, "\n")
+# cat("Gamma optimal:", best_params$gamma, "\n")
+# cat("Écart-type:", round(best_params$sd_acc, 4), "\n\n")
+# 
+# # Entraîner le modèle final avec les meilleurs paramètres
+# set.seed(2025)
+# fit_rda_manual <- rda(y ~ ., data = data_clas_numeric_rda,
+#                       lambda = best_params$lambda,
+#                       gamma = best_params$gamma)
+# 
+# # Créer un objet compatible avec caret pour la comparaison
+# fit_rda_manual_caret <- train(
+#   y ~ ., data = data_clas_numeric_rda,
+#   method = "rda",
+#   trControl = train_control,
+#   tuneGrid = data.frame(lambda = best_params$lambda, gamma = best_params$gamma)
+# )
 ```
 
 ### Version 2: Avec caret
 ```{r rda_caret}
 # Grid pour optimiser lambda et gamma
 rda_grid <- expand.grid(
-  lambda = seq(0, 1, by = 0.1),
-  gamma = seq(0, 1, by = 0.1)
+  lambda = seq(0, 1, by = 0.2),
+  gamma = seq(0, 1, by = 0.2)
+)
+
+rda_grid <- expand.grid(
+  lambda = 0.4,
+  gamma = 0.5
 )
 
 # Utiliser caret avec la fonction multi-seed existante
@@ -384,118 +407,118 @@ print(fit_rda$bestTune)
 # Implémentation manuelle de la Stratification et du Grid Search
 # ==============================================================================
 
-library(klaR)
-
-cat("\n--- 1. Préparation des données ---\n")
-
-# Préparation des données (conversion numérique des variables catégorielles)
-data_work <- data_clas
-vars_categorical <- c("X46", "X47", "X48", "X49", "X50")
-for (var in vars_categorical) {
-  data_work[[var]] <- as.numeric(as.character(data_work[[var]]))
-}
-
-y <- data_work$y  # Référence pour la stratification
-
-# Configuration de la Recherche
-cat("--- 2. Configuration de la recherche ---\n")
-
-# Grille d'hyperparamètres
-gamma_vals <- seq(0, 1, by = 0.1)
-lambda_vals <- seq(0, 1, by = 0.1)
-
-# Stockage des meilleurs résultats
-best_acc <- -1
-best_gamma <- NA
-best_lambda <- NA
-
-# Paramètres de validation (Robustesse : 3 seeds, 5-Fold)
-seeds_rda <- c(2025, 42, 123)
-K <- 5
-
-# Lancement de la boucle d'optimisation
-cat("--- 3. Lancement de l'optimisation (Patience...) ---\n")
-
-# Boucle explicite sur les deux variables de la grille
-for (g in gamma_vals) {
-  for (l in lambda_vals) {
-
-    seed_accuracies <- numeric(length(seeds_rda))
-
-    # Boucle sur les seeds (pour la robustesse du CV)
-    for (s in 1:length(seeds_rda)) {
-      set.seed(seeds_rda[s])
-
-      # --- CRÉATION MANUELLE DE FOLDS STRATIFIÉS ---
-      # Cette logique garantit que chaque fold a des représentants de toutes les classes.
-      folds <- vector("list", K)
-      for (cls in levels(y)) {
-        idx_cls <- which(y == cls)
-        # Assigner aléatoirement les indices de cette classe aux K folds
-        fold_ids <- sample(rep(1:K, length.out = length(idx_cls)))
-        for (k in 1:K) {
-          folds[[k]] <- c(folds[[k]], idx_cls[which(fold_ids == k)])
-        }
-      }
-
-      # Boucle CV (Cross-Validation)
-      fold_scores <- numeric(K)
-      for (k in 1:K) {
-        idx_test <- folds[[k]]
-
-        train_fold <- data_work[-idx_test, ]
-        test_fold  <- data_work[idx_test, ]
-
-        # Entraînement RDA
-        model <- rda(y ~ ., data = train_fold, gamma = g, lambda = l)
-        preds <- predict(model, newdata = test_fold)$class
-
-        fold_scores[k] <- mean(preds == test_fold$y)
-      }
-
-      seed_accuracies[s] <- mean(fold_scores)
-    }
-
-    # Moyenne globale des seeds pour cette combinaison (g, l)
-    mean_accuracy <- mean(seed_accuracies)
-
-    # Mise à jour du meilleur score
-    if (mean_accuracy > best_acc) {
-      best_acc <- mean_accuracy
-      best_gamma <- g
-      best_lambda <- l
-    }
-  }
-}
-
-# Sélection et Modèle Final
-cat("\n--- 4. Résultats et Modèle Final ---\n")
-
-cat(sprintf(">>> MEILLEURS PARAMÈTRES RDA TROUVÉS:\n Gamma  = %.2f\n Lambda = %.2f\n Accuracy CV Moyenne = %.4f\n",
-            best_gamma, best_lambda, best_acc))
-
-# Entraînement du modèle final sur TOUTES les données
-set.seed(2025)
-fit_rda_optimized <- rda(y ~ ., data = data_work,
-                         gamma = best_gamma,
-                         lambda = best_lambda)
-
-# Créer objet compatible caret pour comparaison
-fit_rda_optimized_caret <- train(
-  y ~ ., data = data_work,
-  method = "rda",
-  trControl = train_control,
-  tuneGrid = data.frame(lambda = best_lambda, gamma = best_gamma)
-)
-
-cat("\nModèle RDA optimisé créé.\n")
+# library(klaR)
+# 
+# cat("\n--- 1. Préparation des données ---\n")
+# 
+# # Préparation des données (conversion numérique des variables catégorielles) - Train uniquement
+# data_work <- data_train
+# vars_categorical <- c("X46", "X47", "X48", "X49", "X50")
+# for (var in vars_categorical) {
+#   data_work[[var]] <- as.numeric(as.character(data_work[[var]]))
+# }
+# 
+# y <- data_work$y  # Référence pour la stratification
+# 
+# # Configuration de la Recherche
+# cat("--- 2. Configuration de la recherche ---\n")
+# 
+# # Grille d'hyperparamètres
+# gamma_vals <- seq(0, 1, by = 0.1)
+# lambda_vals <- seq(0, 1, by = 0.1)
+# 
+# # Stockage des meilleurs résultats
+# best_acc <- -1
+# best_gamma <- NA
+# best_lambda <- NA
+# 
+# # Paramètres de validation (Robustesse : 3 seeds, 5-Fold)
+# seeds_rda <- c(2025, 42, 123)
+# K <- 5
+# 
+# # Lancement de la boucle d'optimisation
+# cat("--- 3. Lancement de l'optimisation (Patience...) ---\n")
+# 
+# # Boucle explicite sur les deux variables de la grille
+# for (g in gamma_vals) {
+#   for (l in lambda_vals) {
+# 
+#     seed_accuracies <- numeric(length(seeds_rda))
+# 
+#     # Boucle sur les seeds (pour la robustesse du CV)
+#     for (s in 1:length(seeds_rda)) {
+#       set.seed(seeds_rda[s])
+# 
+#       # --- CRÉATION MANUELLE DE FOLDS STRATIFIÉS ---
+#       # Cette logique garantit que chaque fold a des représentants de toutes les classes.
+#       folds <- vector("list", K)
+#       for (cls in levels(y)) {
+#         idx_cls <- which(y == cls)
+#         # Assigner aléatoirement les indices de cette classe aux K folds
+#         fold_ids <- sample(rep(1:K, length.out = length(idx_cls)))
+#         for (k in 1:K) {
+#           folds[[k]] <- c(folds[[k]], idx_cls[which(fold_ids == k)])
+#         }
+#       }
+# 
+#       # Boucle CV (Cross-Validation)
+#       fold_scores <- numeric(K)
+#       for (k in 1:K) {
+#         idx_test <- folds[[k]]
+# 
+#         train_fold <- data_work[-idx_test, ]
+#         test_fold  <- data_work[idx_test, ]
+# 
+#         # Entraînement RDA
+#         model <- rda(y ~ ., data = train_fold, gamma = g, lambda = l)
+#         preds <- predict(model, newdata = test_fold)$class
+# 
+#         fold_scores[k] <- mean(preds == test_fold$y)
+#       }
+# 
+#       seed_accuracies[s] <- mean(fold_scores)
+#     }
+# 
+#     # Moyenne globale des seeds pour cette combinaison (g, l)
+#     mean_accuracy <- mean(seed_accuracies)
+# 
+#     # Mise à jour du meilleur score
+#     if (mean_accuracy > best_acc) {
+#       best_acc <- mean_accuracy
+#       best_gamma <- g
+#       best_lambda <- l
+#     }
+#   }
+# }
+# 
+# # Sélection et Modèle Final
+# cat("\n--- 4. Résultats et Modèle Final ---\n")
+# 
+# cat(sprintf(">>> MEILLEURS PARAMÈTRES RDA TROUVÉS:\n Gamma  = %.2f\n Lambda = %.2f\n Accuracy CV Moyenne = %.4f\n",
+#             best_gamma, best_lambda, best_acc))
+# 
+# # Entraînement du modèle final sur TOUTES les données
+# set.seed(2025)
+# fit_rda_optimized <- rda(y ~ ., data = data_work,
+#                          gamma = best_gamma,
+#                          lambda = best_lambda)
+# 
+# # Créer objet compatible caret pour comparaison
+# fit_rda_optimized_caret <- train(
+#   y ~ ., data = data_work,
+#   method = "rda",
+#   trControl = train_control,
+#   tuneGrid = data.frame(lambda = best_lambda, gamma = best_gamma)
+# )
+# 
+# cat("\nModèle RDA optimisé créé.\n")
 ```
 
 ## QDA on Fisher FDA (sans facteurs)
 ```{r fisher_fda_qda_numeric}
-# Test avec variables catégorielles traitées comme numériques
+# Test avec variables catégorielles traitées comme numériques (sur Train)
 # Données sans conversion en facteurs
-data_clas_numeric <- data_clas
+data_clas_numeric <- data_train
 vars_categorical <- c("X46", "X47", "X48", "X49", "X50")
 
 # Convertir les facteurs en numérique
@@ -578,8 +601,8 @@ results_pca <- resamples(list(
   QDA_on_FisherFDA = fit_qda_fisher,
   QDA_on_FisherFDA_Numeric = fit_qda_fisher_numeric,
   RDA_Manual = fit_rda_manual_caret,
-  RDA_Caret = fit_rda,
-  RDA_Optimized = fit_rda_optimized_caret
+  RDA_Caret = fit_rda
+  # RDA_Optimized = fit_rda_optimized_caret
   # XGB_on_FDA = fit_xgb_fda  # Commenté
 ))
 
@@ -605,8 +628,8 @@ best_model <- switch(best_name,
                     QDA_on_FisherFDA = fit_qda_fisher,
                     QDA_on_FisherFDA_Numeric = fit_qda_fisher_numeric,
                     RDA_Manual = fit_rda_manual_caret,
-                    RDA_Caret = fit_rda,
-                    RDA_Optimized = fit_rda_optimized_caret
+                    RDA_Caret = fit_rda
+                    # RDA_Optimized = fit_rda_optimized_caret
                     # XGB_on_FDA = fit_xgb_fda
 )
 
@@ -616,4 +639,109 @@ cat("Accuracy CV moyenne :", round(max(acc_means), 4), "\n")
 preds <- best_model$pred
 conf_mat <- confusionMatrix(preds$pred, preds$obs)
 conf_mat
+```
+
+# Évaluation sur Test Set - TOUS LES MODÈLES
+
+```{r test_evaluation}
+cat("\n=== ÉVALUATION DE TOUS LES MODÈLES SUR TEST SET (20%) ===\n\n")
+
+# Préparer les données test pour chaque type de modèle
+# PCA test data (pour Logistic, LDA, QDA, RF)
+test_pca <- data_pca_test
+
+# FDA test data (pour FDA et QDA_on_FDA)
+X_test_fda <- data_test[, -which(names(data_test) == "y")]
+test_fda <- cbind(X_test_fda, y = data_test$y)
+
+# Fisher FDA test data
+fisher_fda_model_test <- lda(y ~ ., data = test_fda)
+fisher_scores_test <- predict(fisher_fda_model_test, newdata = test_fda)$x
+test_fisher <- data.frame(fisher_scores_test, y = test_fda$y)
+
+# Numeric test data (pour RDA et Fisher numeric)
+test_numeric <- data_test
+for (var in c("X46", "X47", "X48", "X49", "X50")) {
+  test_numeric[[var]] <- as.numeric(as.character(test_numeric[[var]]))
+}
+
+# Fisher numeric test data
+fisher_numeric_test <- lda(y ~ ., data = test_numeric)
+fisher_scores_numeric_test <- predict(fisher_numeric_test)$x
+test_fisher_numeric <- data.frame(fisher_scores_numeric_test, y = test_numeric$y)
+
+# Liste des modèles avec leurs données test associées
+models_list <- list(
+  list(name = "Logistic_L2", model = fit_logistic, data = test_pca),
+  list(name = "LDA", model = fit_lda, data = test_pca),
+  list(name = "QDA", model = fit_qda, data = test_pca),
+  list(name = "RF", model = fit_rf, data = test_pca),
+  list(name = "FDA", model = fit_fda, data = test_fda),
+  list(name = "QDA_on_FDA", model = fit_qda_fda, data = test_fda),
+  list(name = "QDA_on_FisherFDA", model = fit_qda_fisher, data = test_fisher),
+  list(name = "QDA_on_FisherFDA_Numeric", model = fit_qda_fisher_numeric, data = test_fisher_numeric)
+)
+
+# Ajouter RDA si disponibles
+if (exists("fit_rda_manual_caret")) {
+  models_list[[length(models_list) + 1]] <- list(name = "RDA_Manual", model = fit_rda_manual_caret, data = test_numeric)
+}
+if (exists("fit_rda")) {
+  models_list[[length(models_list) + 1]] <- list(name = "RDA_Caret", model = fit_rda, data = test_numeric)
+}
+
+# Dataframe pour stocker les résultats
+results_test <- data.frame(
+  Modèle = character(),
+  Acc_CV = numeric(),
+  Acc_Test = numeric(),
+  Difference = numeric(),
+  stringsAsFactors = FALSE
+)
+
+# Évaluer chaque modèle sur son test set approprié
+for (m in models_list) {
+  cat("---", m$name, "---\n")
+
+  # Prédiction sur test
+  pred_test <- predict(m$model, newdata = m$data)
+  cm_test <- confusionMatrix(pred_test, m$data$y)
+
+  # Récupérer accuracy CV
+  acc_cv <- acc_means[m$name]
+  if (is.na(acc_cv)) {
+    acc_cv <- 0  # Si non trouvé dans results_pca
+  }
+
+  # Accuracy test
+  acc_test <- cm_test$overall["Accuracy"]
+
+  cat("Accuracy CV:  ", round(acc_cv, 4), "\n")
+  cat("Accuracy Test:", round(acc_test, 4), "\n")
+  cat("Différence:   ", round(acc_test - acc_cv, 4), "\n")
+
+
+  # Stocker résultats
+  results_test <- rbind(results_test, data.frame(
+    Modèle = m$name,
+    Acc_CV = acc_cv,
+    Acc_Test = acc_test,
+    Difference = acc_test - acc_cv
+  ))
+}
+
+# Tableau récapitulatif
+cat("\n=== TABLEAU RÉCAPITULATIF CV vs TEST ===\n\n")
+results_test <- results_test[order(-results_test$Acc_Test), ]
+print(results_test, row.names = FALSE, digits = 4)
+
+cat("\n")
+cat("Note: Difference < 0 → Overfitting (modèle performe moins bien sur test)\n")
+cat("      Difference ≈ 0 → Bon équilibre biais-variance\n")
+cat("      Difference > 0 → Généralisation meilleure que prévu\n")
+
+cat("\n\n=== MEILLEUR MODÈLE SUR TEST ===\n")
+best_test_idx <- which.max(results_test$Acc_Test)
+cat("Modèle:", results_test$Modèle[best_test_idx], "\n")
+cat("Accuracy Test:", round(results_test$Acc_Test[best_test_idx], 4), "\n")
 ```

@@ -182,10 +182,30 @@ df_model <- df %>%
 cat("\nDimensions du dataset de modélisation:", dim(df_model), "\n")
 ```
 
-# 2. Configuration de la Validation Croisée
+# 2. Split Train/Test
+
+```{r train_test_split}
+# --- Split stratifié Train (80%) / Test (20%) ---
+
+set.seed(2025)
+trainIndex <- createDataPartition(df_model$PCOS, p = 0.8, list = FALSE)
+train_data <- df_model[trainIndex, ]
+test_data <- df_model[-trainIndex, ]
+
+cat("Dimensions Train:", dim(train_data), "\n")
+cat("Dimensions Test:", dim(test_data), "\n\n")
+
+# Vérification de la stratification
+cat("Distribution Train:\n")
+print(prop.table(table(train_data$PCOS)))
+cat("\nDistribution Test:\n")
+print(prop.table(table(test_data$PCOS)))
+```
+
+# 3. Configuration de la Validation Croisée
 
 ```{r cv_setup}
-# --- Validation croisée stratifiée 10-fold ---
+# --- Validation croisée stratifiée 10-fold (sur Train uniquement) ---
 
 # Stratification cruciale pour maintenir le ratio 67/33 dans chaque fold
 cv_control <- trainControl(
@@ -224,13 +244,13 @@ cv_control <- trainControl(
   allowParallel = TRUE
 )
 
-cat("Configuration CV: 10-fold stratified\n")
+cat("Configuration CV: 10-fold stratified sur Train uniquement\n")
 cat("Métriques: Balanced Accuracy (primaire), Sensitivity, Specificity, AUC, F1-Score\n")
 ```
 
-# 3. Baseline Models
+# 4. Baseline Models
 
-## 3.1 Logistic Regression
+## 4.1 Logistic Regression
 
 ```{r model_logistic}
 cat("=== Entraînement : Logistic Regression ===\n")
@@ -238,7 +258,7 @@ cat("=== Entraînement : Logistic Regression ===\n")
 set.seed(2025)
 model_logistic <- train(
   PCOS ~ .,
-  data = df_model,
+  data = train_data,
   method = "glm",
   family = "binomial",
   trControl = cv_control,
@@ -249,7 +269,7 @@ cat("\nRésultats Logistic Regression:\n")
 print(model_logistic$results)
 ```
 
-## 3.2 Random Forest (avec class_weight)
+## 4.2 Random Forest (avec class_weight)
 
 ```{r model_rf}
 cat("=== Entraînement : Random Forest ===\n")
@@ -263,7 +283,7 @@ rf_grid <- expand.grid(
 
 model_rf <- train(
   PCOS ~ .,
-  data = df_model,
+  data = train_data,
   method = "rf",
   trControl = cv_control,
   tuneGrid = rf_grid,
@@ -278,7 +298,7 @@ print(model_rf$results)
 cat("\nMeilleur mtry:", model_rf$bestTune$mtry, "\n")
 ```
 
-## 3.3 Linear Discriminant Analysis (LDA)
+## 4.3 Linear Discriminant Analysis (LDA)
 
 ```{r model_lda}
 cat("=== Entraînement : LDA ===\n")
@@ -286,7 +306,7 @@ cat("=== Entraînement : LDA ===\n")
 set.seed(2025)
 model_lda <- train(
   PCOS ~ .,
-  data = df_model,
+  data = train_data,
   method = "lda",
   trControl = cv_control,
   metric = "BalancedAccuracy"
@@ -296,7 +316,7 @@ cat("\nRésultats LDA:\n")
 print(model_lda$results)
 ```
 
-# 4. Comparaison des Baselines
+# 5. Comparaison des Baselines (CV sur Train)
 
 ```{r baseline_comparison}
 # --- Comparaison des performances ---
@@ -370,12 +390,12 @@ ggplot(model_summary, aes(x = reorder(Model, Mean), y = Mean, color = Model)) +
   theme(legend.position = "none")
 ```
 
-# 5. Matrices de Confusion
+# 6. Matrices de Confusion (CV sur Train)
 
 ```{r confusion_matrices}
-# --- Matrices de confusion pour chaque modèle ---
+# --- Matrices de confusion pour chaque modèle (basé sur CV) ---
 
-cat("=== MATRICES DE CONFUSION (10-fold CV) ===\n\n")
+cat("=== MATRICES DE CONFUSION (10-fold CV sur Train) ===\n\n")
 
 # Fonction helper pour afficher matrice + métriques
 print_confusion <- function(model, name) {
@@ -399,7 +419,7 @@ print_confusion(model_rf, "Random Forest")
 print_confusion(model_lda, "LDA")
 ```
 
-# 6. Feature Importance (Random Forest)
+# 7. Feature Importance (Random Forest)
 
 ```{r feature_importance}
 # --- Importance des variables (Random Forest) ---
@@ -419,4 +439,68 @@ importance_table <- importance_table[order(-importance_table$Overall), ]
 
 cat("\nTop 10 variables les plus importantes:\n")
 print(kable(head(importance_table, 10), row.names = FALSE, digits = 2))
+```
+
+# 8. Évaluation Finale sur Test Set
+
+```{r test_evaluation}
+# --- Évaluation des 3 modèles sur le Test Set ---
+
+cat("=== ÉVALUATION SUR TEST SET (20% des données) ===\n\n")
+
+# Fonction pour évaluer un modèle sur test
+evaluate_on_test <- function(model, model_name) {
+  cat("---", model_name, "---\n")
+
+  # Prédictions sur test
+  pred_test <- predict(model, newdata = test_data)
+
+  # Confusion matrix
+  cm_test <- confusionMatrix(pred_test, test_data$PCOS, positive = "Yes")
+
+  # Afficher matrice
+  print(cm_test$table)
+  cat("\n")
+
+  # Métriques clés
+  metrics <- cm_test$byClass[c("Sensitivity", "Specificity", "Balanced Accuracy",
+                               "Pos Pred Value", "Neg Pred Value")]
+  print(metrics)
+
+  # ROC-AUC
+  pred_prob <- predict(model, newdata = test_data, type = "prob")
+  roc_test <- roc(test_data$PCOS, pred_prob$Yes, levels = rev(levels(test_data$PCOS)), quiet = TRUE)
+  cat("\nROC-AUC:", round(as.numeric(auc(roc_test)), 4), "\n")
+
+  cat("\n\n")
+
+  return(cm_test$byClass["Balanced Accuracy"])
+}
+
+# Évaluer chaque modèle
+ba_logistic_test <- evaluate_on_test(model_logistic, "Logistic Regression")
+ba_rf_test <- evaluate_on_test(model_rf, "Random Forest")
+ba_lda_test <- evaluate_on_test(model_lda, "LDA")
+
+# Comparaison CV vs Test
+cat("=== COMPARAISON CV (Train) vs TEST ===\n\n")
+
+comparison_df <- data.frame(
+  Modèle = c("Logistic", "Random Forest", "LDA"),
+  BA_CV_Train = c(
+    mean(results_baseline$values$`Logistic~BalancedAccuracy`),
+    mean(results_baseline$values$`RandomForest~BalancedAccuracy`),
+    mean(results_baseline$values$`LDA~BalancedAccuracy`)
+  ),
+  BA_Test = c(ba_logistic_test, ba_rf_test, ba_lda_test)
+)
+
+comparison_df$Difference <- comparison_df$BA_Test - comparison_df$BA_CV_Train
+
+print(comparison_df)
+
+cat("\n")
+cat("Note: Si Difference < 0, le modèle sur-apprend (overfitting)\n")
+cat("      Si Difference ≈ 0, bon équilibre biais-variance\n")
+cat("      Si Difference > 0, le modèle généralise mieux que prévu\n")
 ```

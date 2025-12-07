@@ -22,23 +22,38 @@ library(randomForest)
 ```
 
 ```{r load_data}
-data_path <- "./data/simulated_data/TP5_a25_reg_app.txt"
+data_path <- "../data/simulated_data/TP5_a25_reg_app.txt"
 data_reg <- read.table(data_path, header = TRUE, sep = " ", quote = "\"")
 
-X <- data_reg[, -which(names(data_reg) == "y")]
-y <- data_reg$y
+cat("Dimensions totales:\n")
+cat("  Observations:", nrow(data_reg), "\n")
+cat("  Variables:", ncol(data_reg) - 1, "\n")
+```
 
-cat("Dimensions:\n")
-cat("  X:", dim(X), "\n")
-cat("  y:", length(y), "\n")
+# Split Train/Test
+
+```{r train_test_split}
+# Split 80/20
+set.seed(2025)
+trainIndex <- sample(1:nrow(data_reg), size = 0.8 * nrow(data_reg))
+data_train <- data_reg[trainIndex, ]
+data_test <- data_reg[-trainIndex, ]
+
+X_train <- data_train[, -which(names(data_train) == "y")]
+y_train <- data_train$y
+X_test <- data_test[, -which(names(data_test) == "y")]
+y_test <- data_test$y
+
+cat("Train:", dim(data_train), "\n")
+cat("Test:", dim(data_test), "\n")
 ```
 
 # PLS Preprocessing
 
 ```{r pls_preprocessing}
-# PLS avec validation croisée pour déterminer le nombre optimal de composantes
+# PLS avec validation croisée sur TRAIN uniquement
 set.seed(2025)
-pls_cv <- plsr(y ~ ., data = data_reg, scale = TRUE, validation = "CV", segments = 10)
+pls_cv <- plsr(y ~ ., data = data_train, scale = TRUE, validation = "CV", segments = 10)
 
 # Trouver le nombre optimal de composantes
 validationplot(pls_cv, val.type = "MSEP", main = "PLS: Validation Croisée")
@@ -54,9 +69,13 @@ cat("RMSEP optimal:", sqrt(min(msep_values[-1])), "\n")
 n_comp_pls <- min(optimal_ncomp_pls, 20)
 cat("Nombre de composantes retenues:", n_comp_pls, "\n\n")
 
-# Extraire les scores PLS
-pls_scores <- scores(pls_cv)[, 1:n_comp_pls]
-data_pls <- data.frame(pls_scores, y = y)
+# Extraire les scores PLS pour Train
+pls_scores_train <- scores(pls_cv)[, 1:n_comp_pls]
+data_pls_train <- data.frame(pls_scores_train, y = y_train)
+
+# Appliquer MÊME transformation au Test
+pls_scores_test <- predict(pls_cv, newdata = data_test, type = "scores")[, , n_comp_pls]
+data_pls_test <- data.frame(pls_scores_test, y = y_test)
 ```
 
 
@@ -120,7 +139,7 @@ lasso_grid <- expand.grid(
   lambda = 10^seq(-4, 1, length = 50)
 )
 
-lasso_pls_res <- run_model_multiseed("glmnet", data_pls, lasso_grid)
+lasso_pls_res <- run_model_multiseed("glmnet", data_pls_train, lasso_grid)
 
 cat("MSE moyen:", round(lasso_pls_res$mean_mse, 4), "\n")
 cat("Écart-type:", round(lasso_pls_res$sd_mse, 4), "\n")
@@ -138,7 +157,7 @@ ridge_grid <- expand.grid(
   lambda = 10^seq(-4, 1, length = 50)
 )
 
-ridge_pls_res <- run_model_multiseed("glmnet", data_pls, ridge_grid)
+ridge_pls_res <- run_model_multiseed("glmnet", data_pls_train, ridge_grid)
 
 cat("MSE moyen:", round(ridge_pls_res$mean_mse, 4), "\n")
 cat("Écart-type:", round(ridge_pls_res$sd_mse, 4), "\n")
@@ -156,7 +175,7 @@ enet_grid <- expand.grid(
   lambda = 10^seq(-4, 1, length = 30)
 )
 
-enet_pls_res <- run_model_multiseed("glmnet", data_pls, enet_grid)
+enet_pls_res <- run_model_multiseed("glmnet", data_pls_train, enet_grid)
 
 cat("MSE moyen:", round(enet_pls_res$mean_mse, 4), "\n")
 cat("Écart-type:", round(enet_pls_res$sd_mse, 4), "\n")
@@ -172,7 +191,7 @@ fit_enet_pls <- enet_pls_res$best
 ```{r baseline_lasso}
 cat("\n=== LASSO BASELINE (toutes les 100 variables) ===\n")
 
-lasso_baseline_res <- run_model_multiseed("glmnet", data_reg, lasso_grid)
+lasso_baseline_res <- run_model_multiseed("glmnet", data_train, lasso_grid)
 
 cat("MSE moyen:", round(lasso_baseline_res$mean_mse, 4), "\n")
 cat("Écart-type:", round(lasso_baseline_res$sd_mse, 4), "\n")
@@ -185,7 +204,7 @@ fit_lasso_baseline <- lasso_baseline_res$best
 ```{r baseline_ridge}
 cat("\n=== RIDGE BASELINE (toutes les 100 variables) ===\n")
 
-ridge_baseline_res <- run_model_multiseed("glmnet", data_reg, ridge_grid)
+ridge_baseline_res <- run_model_multiseed("glmnet", data_train, ridge_grid)
 
 cat("MSE moyen:", round(ridge_baseline_res$mean_mse, 4), "\n")
 cat("Écart-type:", round(ridge_baseline_res$sd_mse, 4), "\n")
@@ -198,7 +217,7 @@ fit_ridge_baseline <- ridge_baseline_res$best
 ```{r baseline_enet}
 cat("\n=== ELASTIC NET BASELINE (toutes les 100 variables) ===\n")
 
-enet_baseline_res <- run_model_multiseed("glmnet", data_reg, enet_grid)
+enet_baseline_res <- run_model_multiseed("glmnet", data_train, enet_grid)
 
 cat("MSE moyen:", round(enet_baseline_res$mean_mse, 4), "\n")
 cat("Écart-type:", round(enet_baseline_res$sd_mse, 4), "\n")
@@ -318,16 +337,7 @@ cat("Meilleur MSE Baseline:", round(best_baseline_mse, 4),
 # Calcul de l'amélioration
 pls_vs_baseline <- ((best_baseline_mse - best_pls_mse) / best_baseline_mse) * 100
 
-cat("📊 RÉSULTAT:\n")
-cat("✓ PLS améliore les performances de", round(pls_vs_baseline, 2), "% vs Baseline\n\n")
-
-cat("💡 POURQUOI PLS EST MEILLEUR:\n")
-cat("- PLS est SUPERVISÉ: construit les composantes en maximisant la corrélation avec y\n")
-cat("- Baseline: Lasso/Ridge régularisent mais utilisent toutes les 100 variables\n")
-cat("- PLS réduit de 100 →", n_comp_pls, "features tout en AMÉLIORANT les perfs!\n")
-cat("- Gain: meilleure interprétabilité + moins de variance + meilleur MSE\n")
 ```
-
 # Recommandations
 
 ```{r recommendations}
@@ -350,6 +360,112 @@ baseline_mse <- min(lasso_baseline_res$mean_mse, ridge_baseline_res$mean_mse,
                      enet_baseline_res$mean_mse)
 if(min(mse_means) < baseline_mse) {
   improvement <- ((baseline_mse - min(mse_means)) / baseline_mse) * 100
-  cat("\n✓ Amélioration vs meilleur baseline:", round(improvement, 2), "%\n")
+  cat("\n Amélioration vs meilleur baseline:", round(improvement, 2), "%\n")
+}
+```
+
+# Évaluation sur Test Set - TOUS LES MODÈLES
+
+```{r test_evaluation}
+cat("\n=== ÉVALUATION DE TOUS LES MODÈLES SUR TEST SET (20%) ===\n\n")
+
+# Liste des modèles avec leurs données test associées
+models_list <- list(
+  list(name = "Lasso_PLS", model = fit_lasso_pls, data = data_pls_test),
+  list(name = "Ridge_PLS", model = fit_ridge_pls, data = data_pls_test),
+  list(name = "Enet_PLS", model = fit_enet_pls, data = data_pls_test),
+  list(name = "Lasso_Baseline", model = fit_lasso_baseline, data = data_test),
+  list(name = "Ridge_Baseline", model = fit_ridge_baseline, data = data_test),
+  list(name = "Enet_Baseline", model = fit_enet_baseline, data = data_test)
+)
+
+# Dataframe pour stocker les résultats
+results_test <- data.frame(
+  Modèle = character(),
+  MSE_CV = numeric(),
+  MSE_Test = numeric(),
+  RMSE_CV = numeric(),
+  RMSE_Test = numeric(),
+  Difference = numeric(),
+  stringsAsFactors = FALSE
+)
+
+# Évaluer chaque modèle sur son test set approprié
+for (m in models_list) {
+  cat("---", m$name, "---\n")
+
+  # Prédiction sur test
+  pred_test <- predict(m$model, newdata = m$data)
+  mse_test <- mean((pred_test - m$data$y)^2)
+  rmse_test <- sqrt(mse_test)
+
+  # Récupérer MSE CV
+  mse_cv <- mse_means[m$name]
+  if (is.na(mse_cv)) {
+    mse_cv <- 0  # Si non trouvé
+  }
+  rmse_cv <- sqrt(mse_cv)
+
+  cat("MSE CV:    ", round(mse_cv, 4), " (RMSE:", round(rmse_cv, 4), ")\n")
+  cat("MSE Test:  ", round(mse_test, 4), " (RMSE:", round(rmse_test, 4), ")\n")
+  cat("Différence:", round(mse_test - mse_cv, 4), "\n")
+
+  # Détection d'overfitting
+  if (mse_test > mse_cv * 1.1) {
+    cat("⚠️  OVERFITTING détecté (>10% de dégradation)\n")
+  } else if (mse_test > mse_cv) {
+    cat("⚠️  Légère dégradation sur test\n")
+  } else {
+    cat("✓  Excellente généralisation\n")
+  }
+  cat("\n")
+
+  # Stocker résultats
+  results_test <- rbind(results_test, data.frame(
+    Modèle = m$name,
+    MSE_CV = mse_cv,
+    MSE_Test = mse_test,
+    RMSE_CV = rmse_cv,
+    RMSE_Test = rmse_test,
+    Difference = mse_test - mse_cv
+  ))
+}
+
+# Tableau récapitulatif trié par performance sur test
+cat("\n=== TABLEAU RÉCAPITULATIF CV vs TEST ===\n\n")
+results_test <- results_test[order(results_test$MSE_Test), ]
+print(results_test, row.names = FALSE, digits = 4)
+
+cat("\n")
+cat("Note: Difference < 0 → Généralisation meilleure que prévu\n")
+cat("      Difference ≈ 0 → Bon équilibre biais-variance\n")
+cat("      Difference > 0 → Overfitting (modèle performe moins bien sur test)\n")
+
+# Meilleur modèle sur test
+cat("\n\n=== MEILLEUR MODÈLE SUR TEST ===\n")
+best_test_idx <- which.min(results_test$MSE_Test)
+cat("Modèle:", results_test$Modèle[best_test_idx], "\n")
+cat("MSE Test:", round(results_test$MSE_Test[best_test_idx], 4), "\n")
+cat("RMSE Test:", round(results_test$RMSE_Test[best_test_idx], 4), "\n")
+
+# Comparaison PLS vs Baseline
+cat("\n\n=== COMPARAISON PLS vs BASELINE (sur Test) ===\n\n")
+pls_models <- results_test[grepl("PLS", results_test$Modèle), ]
+baseline_models <- results_test[grepl("Baseline", results_test$Modèle), ]
+
+best_pls <- pls_models[which.min(pls_models$MSE_Test), ]
+best_baseline <- baseline_models[which.min(baseline_models$MSE_Test), ]
+
+cat("Meilleur PLS:     ", best_pls$Modèle, " - MSE Test:", round(best_pls$MSE_Test, 4), "\n")
+cat("Meilleur Baseline:", best_baseline$Modèle, " - MSE Test:", round(best_baseline$MSE_Test, 4), "\n\n")
+
+if (best_pls$MSE_Test < best_baseline$MSE_Test) {
+  improvement <- ((best_baseline$MSE_Test - best_pls$MSE_Test) / best_baseline$MSE_Test) * 100
+  cat("✓  PLS améliore la performance de", round(improvement, 2), "%\n")
+  cat("   Réduction de dimensionnalité (", n_comp_pls, "composantes vs 100 variables) bénéfique!\n")
+} else {
+  degradation <- ((best_pls$MSE_Test - best_baseline$MSE_Test) / best_baseline$MSE_Test) * 100
+  cat("⚠️  Baseline performe mieux de", round(degradation, 2), "%\n")
+  cat("   La réduction PLS a supprimé trop d'information utile.\n")
 }
 ```

@@ -14,6 +14,7 @@ classification_submission.RData
 # R Markdown outputs
 *.html
 *.pdf
+*.tex
 
 # Temporary files
 *~
