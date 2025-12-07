@@ -22,7 +22,7 @@ library(randomForest)
 ```
 
 ```{r load_data}
-data_path <- "data/simulated_data/TP5_a25_reg_app.txt"
+data_path <- "./data/simulated_data/TP5_a25_reg_app.txt"
 data_reg <- read.table(data_path, header = TRUE, sep = " ", quote = "\"")
 
 X <- data_reg[, -which(names(data_reg) == "y")]

@@ -12,7 +12,7 @@ library(e1071)         # SVM
 
 ```{r load_data}
 # Chargement des données
-data_path <- "data/simulated_data/TP5_a25_reg_app.txt"
+data_path <- "./data/simulated_data/TP5_a25_reg_app.txt"
 data_reg <- read.table(data_path, header = TRUE, sep = " ", quote = "\"")
 
 # Séparation X et y

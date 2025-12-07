@@ -38,7 +38,7 @@ library(caretEnsemble) # Pour ensembles de modèles
 
 ```{r load_data}
 # Chargement des données
-data_path <- "data/simulated_data/TP5_a25_clas_app.txt"
+data_path <- "./data/simulated_data/TP5_a25_clas_app.txt"
 data_clas <- read.table(data_path, header = TRUE, sep = " ", quote = "\"")
 
 cat("Dimensions initiales :", dim(data_clas)[1], "observations,", dim(data_clas)[2], "variables.\n")

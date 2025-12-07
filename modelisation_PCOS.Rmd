@@ -1,0 +1,422 @@
+---
+title: "Modélisation PCOS - Classification Binaire"
+output:
+  pdf_document: default
+  html_document: default
+---
+
+# Modélisation PCOS
+
+Ce notebook implémente la modélisation pour la classification binaire du syndrome PCOS (Polycystic Ovary Syndrome).
+
+**Objectif** : Prédire la présence de PCOS à partir de variables cliniques, hormonales et métaboliques.
+
+**Approche** :
+- Baseline avec plusieurs modèles classiques (Logistic Regression, Random Forest, LDA)
+- Optimisation RDA (Regularized Discriminant Analysis) comme modèle principal
+- Validation croisée stratifiée 10-fold avec multi-seed
+
+**Métrique principale** : Balanced Accuracy (moyenne de sensibilité et spécificité)
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+
+# Chargement des bibliothèques
+library(dplyr)
+library(ggplot2)
+library(caret)
+library(MASS)
+library(reshape2)
+library(knitr)
+library(randomForest)
+library(pROC)
+
+# Seed pour reproductibilité
+set.seed(2025)
+```
+
+# 1. Chargement et Préparation des Données
+
+```{r load_data}
+# Chargement du dataset PCOS
+df <- read.csv("data/data without infertility _final.csv")
+
+cat("Dimensions initiales:", dim(df), "\n")
+cat("Structure du dataset:\n")
+str(df, list.len = 10)
+```
+
+```{r data_cleaning}
+# --- Nettoyage des données (reprise de l'analyse exploratoire) ---
+
+# 2. Renommer PCOS (Y/N) en variable cible simple
+if ("PCOS..Y.N." %in% names(df)) {
+  names(df)[names(df) == "PCOS..Y.N."] <- "PCOS"
+}
+
+# 3. Gestion des valeurs manquantes
+na_count_before <- sum(is.na(df))
+cat("Valeurs manquantes avant nettoyage:", na_count_before, "\n")
+
+if (na_count_before > 0) {
+  df <- na.omit(df)
+  cat("Observations après suppression des NA:", nrow(df), "\n")
+}
+
+# 4. Suppression des outliers aberrants (critères identiques à l'analyse exploratoire)
+# Critères basés sur l'observation visuelle des boxplots et règles médicales
+
+outlier_indices <- unique(c(
+  which(df$Pulse.rate.bpm. < 40),
+  which(df$Cycle.length.days. == 0),
+  which(df$FSH.mIU.mL. > 4000),
+  which(df$LH.mIU.mL. > 500),
+  which(df$FSH.LH > 300),
+  which(df$Vit.D3..ng.mL. > 1000),
+  which(df$BP._Systolic..mmHg. < 60),
+  which(df$BP._Diastolic..mmHg. < 40)
+))
+
+cat("Nombre d'outliers aberrants détectés:", length(outlier_indices), "\n")
+
+if (length(outlier_indices) > 0) {
+  cat("Suppression de", length(outlier_indices), "observations avec valeurs aberrantes\n")
+  df <- df[-outlier_indices, ]
+}
+
+cat("\nDimensions après nettoyage:", dim(df), "\n")
+```
+
+```{r feature_engineering}
+# --- Feature Engineering (transformations et variables dérivées) ---
+
+# S'assurer que les variables hormonales sont numériques
+df$FSH.mIU.mL. <- as.numeric(df$FSH.mIU.mL.)
+df$LH.mIU.mL. <- as.numeric(df$LH.mIU.mL.)
+df$AMH.ng.mL. <- as.numeric(df$AMH.ng.mL.)
+df$TSH..mIU.L. <- as.numeric(df$TSH..mIU.L.)
+df$Follicle.No...L. <- as.numeric(df$Follicle.No...L.)
+df$Follicle.No...R. <- as.numeric(df$Follicle.No...R.)
+df$BMI <- as.numeric(df$BMI)
+
+# Transformations logarithmiques pour variables hormonales (right-skewed)
+df$log_FSH <- log1p(df$FSH.mIU.mL.)
+df$log_LH <- log1p(df$LH.mIU.mL.)
+df$log_AMH <- log1p(df$AMH.ng.mL.)
+df$log_TSH <- log1p(df$TSH..mIU.L.)
+
+# Variables dérivées : follicules
+df$Follicle_Total <- df$Follicle.No...L. + df$Follicle.No...R.
+df$Follicle_Asymmetry <- abs(df$Follicle.No...L. - df$Follicle.No...R.)
+
+# Seuil clinique AMH (AMH > 4 ng/mL indicateur PCOS)
+df$AMH_High <- as.factor(ifelse(df$AMH.ng.mL. > 4, 1, 0))
+
+# Catégorisation BMI (OMS)
+df$BMI_Category <- cut(df$BMI,
+                       breaks = c(-Inf, 18.5, 25, 30, Inf),
+                       labels = c("Underweight", "Normal", "Overweight", "Obese"))
+
+# Interactions médicalement pertinentes
+df$BMI_AMH_interaction <- df$BMI * df$AMH.ng.mL.
+df$Follicle_AMH_interaction <- df$Follicle_Total * df$AMH.ng.mL.
+
+cat("Feature engineering terminé.\n")
+cat("Nouvelles variables créées: log transforms, follicules dérivés, seuils cliniques, interactions\n")
+cat("Dimensions finales:", dim(df), "\n")
+```
+
+```{r target_preparation}
+# --- Préparation de la variable cible ---
+df$PCOS <- factor(df$PCOS, levels = c(0, 1), labels = c("No", "Yes"))
+
+# Vérification de la distribution
+cat("\nDistribution de la variable cible:\n")
+print(table(df$PCOS))
+print(prop.table(table(df$PCOS)))
+
+cat("\nDéséquilibre:", round(prop.table(table(df$PCOS))[1] / prop.table(table(df$PCOS))[2], 2), ":1 (No:Yes)\n")
+```
+
+```{r variable_selection}
+# --- Sélection des variables pour la modélisation ---
+
+# Core set (variables clés identifiées dans l'analyse exploratoire)
+core_vars <- c(
+  # Marqueurs folliculaires
+  "Follicle_Total", "Follicle.No...L.", "Follicle.No...R.",
+  # Marqueurs hormonaux transformés
+  "log_AMH", "log_FSH", "log_LH", "FSH.LH",
+  # Marqueurs métaboliques
+  "BMI", "Waist.Hip.Ratio",
+  # Symptômes cliniques principaux
+  "Weight.gain.Y.N.", "Hair.growth.Y.N.", "Skin.darkening.Y.N."
+)
+
+# Extended set (avec feature engineering)
+extended_vars <- c(
+  core_vars,
+  "BMI_AMH_interaction", "Follicle_AMH_interaction",
+  "AMH_High"
+)
+
+# Pour la baseline, on commence avec le core set
+modeling_vars <- core_vars
+
+# Vérifier que toutes les variables existent
+available_vars <- modeling_vars[modeling_vars %in% names(df)]
+missing_vars <- setdiff(modeling_vars, names(df))
+
+if (length(missing_vars) > 0) {
+  cat("Variables manquantes (ignorées):", paste(missing_vars, collapse = ", "), "\n")
+}
+
+cat("\nVariables utilisées pour la modélisation (", length(available_vars), "):\n")
+print(available_vars)
+
+# Dataset final pour modélisation
+df_model <- df %>%
+  dplyr::select(all_of(c(available_vars, "PCOS"))) %>%
+  na.omit()
+
+cat("\nDimensions du dataset de modélisation:", dim(df_model), "\n")
+```
+
+# 2. Configuration de la Validation Croisée
+
+```{r cv_setup}
+# --- Validation croisée stratifiée 10-fold ---
+
+# Stratification cruciale pour maintenir le ratio 67/33 dans chaque fold
+cv_control <- trainControl(
+  method = "cv",
+  number = 10,
+  savePredictions = "final",
+  classProbs = TRUE,
+  summaryFunction = function(data, lev = NULL, model = NULL) {
+    # Calcul des métriques personnalisées
+    cm <- confusionMatrix(data$pred, data$obs, positive = "Yes")
+
+    # Balanced Accuracy = moyenne(Sensibilité, Spécificité)
+    balanced_acc <- cm$byClass["Balanced Accuracy"]
+
+    # Autres métriques
+    sensitivity <- cm$byClass["Sensitivity"]
+    specificity <- cm$byClass["Specificity"]
+
+    # ROC-AUC
+    roc_obj <- roc(data$obs, data$Yes, levels = rev(levels(data$obs)), quiet = TRUE)
+    auc_val <- as.numeric(auc(roc_obj))
+
+    # F1-Score
+    precision <- cm$byClass["Pos Pred Value"]
+    f1 <- 2 * (precision * sensitivity) / (precision + sensitivity)
+
+    c(
+      BalancedAccuracy = balanced_acc,
+      Sensitivity = sensitivity,
+      Specificity = specificity,
+      AUC = auc_val,
+      F1 = f1
+    )
+  },
+  verboseIter = FALSE,
+  allowParallel = TRUE
+)
+
+cat("Configuration CV: 10-fold stratified\n")
+cat("Métriques: Balanced Accuracy (primaire), Sensitivity, Specificity, AUC, F1-Score\n")
+```
+
+# 3. Baseline Models
+
+## 3.1 Logistic Regression
+
+```{r model_logistic}
+cat("=== Entraînement : Logistic Regression ===\n")
+
+set.seed(2025)
+model_logistic <- train(
+  PCOS ~ .,
+  data = df_model,
+  method = "glm",
+  family = "binomial",
+  trControl = cv_control,
+  metric = "BalancedAccuracy"
+)
+
+cat("\nRésultats Logistic Regression:\n")
+print(model_logistic$results)
+```
+
+## 3.2 Random Forest (avec class_weight)
+
+```{r model_rf}
+cat("=== Entraînement : Random Forest ===\n")
+
+set.seed(2025)
+
+# Grid search pour ntree et mtry
+rf_grid <- expand.grid(
+  mtry = c(3, 5, 7)  # Nombre de variables aléatoires par split
+)
+
+model_rf <- train(
+  PCOS ~ .,
+  data = df_model,
+  method = "rf",
+  trControl = cv_control,
+  tuneGrid = rf_grid,
+  metric = "BalancedAccuracy",
+  # Compensation du déséquilibre via class weights
+  classwt = c(No = 0.33, Yes = 0.67),
+  ntree = 500
+)
+
+cat("\nRésultats Random Forest:\n")
+print(model_rf$results)
+cat("\nMeilleur mtry:", model_rf$bestTune$mtry, "\n")
+```
+
+## 3.3 Linear Discriminant Analysis (LDA)
+
+```{r model_lda}
+cat("=== Entraînement : LDA ===\n")
+
+set.seed(2025)
+model_lda <- train(
+  PCOS ~ .,
+  data = df_model,
+  method = "lda",
+  trControl = cv_control,
+  metric = "BalancedAccuracy"
+)
+
+cat("\nRésultats LDA:\n")
+print(model_lda$results)
+```
+
+# 4. Comparaison des Baselines
+
+```{r baseline_comparison}
+# --- Comparaison des performances ---
+
+results_baseline <- resamples(list(
+  Logistic = model_logistic,
+  RandomForest = model_rf,
+  LDA = model_lda
+))
+
+cat("=== COMPARAISON DES BASELINES ===\n\n")
+
+# Résumé statistique
+summary_stats <- summary(results_baseline)
+print(summary_stats)
+
+# Meilleur modèle baseline
+best_model_name <- names(which.max(c(
+  mean(results_baseline$values$`Logistic~BalancedAccuracy`),
+  mean(results_baseline$values$`RandomForest~BalancedAccuracy`),
+  mean(results_baseline$values$`LDA~BalancedAccuracy`)
+)))
+
+cat("\n==> Meilleur modèle baseline:", best_model_name, "\n")
+```
+
+```{r baseline_plots}
+# Visualisation des résultats
+
+# Extraction des valeurs pour visualisation manuelle
+ba_values <- data.frame(
+  Model = c(rep("Logistic", 10), rep("RandomForest", 10), rep("LDA", 10)),
+  BalancedAccuracy = c(
+    results_baseline$values$`Logistic~BalancedAccuracy`,
+    results_baseline$values$`RandomForest~BalancedAccuracy`,
+    results_baseline$values$`LDA~BalancedAccuracy`
+  )
+)
+
+# Boxplot avec ggplot2
+ggplot(ba_values, aes(x = Model, y = BalancedAccuracy, fill = Model)) +
+  geom_boxplot(alpha = 0.7) +
+  geom_jitter(width = 0.2, alpha = 0.4) +
+  labs(
+    title = "Balanced Accuracy - Comparaison Baselines",
+    x = "Modèle",
+    y = "Balanced Accuracy"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+
+# Dotplot avec moyennes et intervalles
+model_summary <- ba_values %>%
+  group_by(Model) %>%
+  summarise(
+    Mean = mean(BalancedAccuracy),
+    SD = sd(BalancedAccuracy),
+    SE = SD / sqrt(n())
+  )
+
+ggplot(model_summary, aes(x = reorder(Model, Mean), y = Mean, color = Model)) +
+  geom_point(size = 4) +
+  geom_errorbar(aes(ymin = Mean - SE, ymax = Mean + SE), width = 0.2) +
+  coord_flip() +
+  labs(
+    title = "Balanced Accuracy par modèle (Moyenne ± SE)",
+    x = "Modèle",
+    y = "Balanced Accuracy"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+# 5. Matrices de Confusion
+
+```{r confusion_matrices}
+# --- Matrices de confusion pour chaque modèle ---
+
+cat("=== MATRICES DE CONFUSION (10-fold CV) ===\n\n")
+
+# Fonction helper pour afficher matrice + métriques
+print_confusion <- function(model, name) {
+  cat("---", name, "---\n")
+
+  # Prédictions finales
+  preds <- model$pred
+  preds_final <- preds[preds$mtry == model$bestTune$mtry | is.na(preds$mtry), ]
+
+  cm <- confusionMatrix(preds_final$pred, preds_final$obs, positive = "Yes")
+
+  print(cm$table)
+  cat("\n")
+  print(cm$byClass[c("Sensitivity", "Specificity", "Balanced Accuracy",
+                      "Pos Pred Value", "Neg Pred Value")])
+  cat("\n\n")
+}
+
+print_confusion(model_logistic, "Logistic Regression")
+print_confusion(model_rf, "Random Forest")
+print_confusion(model_lda, "LDA")
+```
+
+# 6. Feature Importance (Random Forest)
+
+```{r feature_importance}
+# --- Importance des variables (Random Forest) ---
+
+cat("=== FEATURE IMPORTANCE (Random Forest) ===\n\n")
+
+# Extraire l'importance
+importance_rf <- varImp(model_rf, scale = TRUE)
+
+# Plot
+plot(importance_rf, top = 15, main = "Top 15 Variables - Random Forest")
+
+# Tableau
+importance_table <- as.data.frame(importance_rf$importance)
+importance_table$Variable <- rownames(importance_table)
+importance_table <- importance_table[order(-importance_table$Overall), ]
+
+cat("\nTop 10 variables les plus importantes:\n")
+print(kable(head(importance_table, 10), row.names = FALSE, digits = 2))
+```

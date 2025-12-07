@@ -41,7 +41,7 @@ library(knitr)
 ```
 
 ```{r load_data}
-data_path <- "data/simulated_data/TP5_a25_clas_app.txt"
+data_path <- "./data/simulated_data/TP5_a25_clas_app.txt"
 data_clas <- read.table(data_path, header = TRUE, sep = " ", quote = "\"")
 
 cat("Dimensions du dataset:", dim(data_clas), "\n")

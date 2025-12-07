@@ -1,11 +1,11 @@
-cat("=== CRÉATION DU FICHIER .RData POUR SOUMISSION ===\n\n")
+cat("=== CRÉATION DU FICHIER .RData POUR SOUMISSION (VERSION CARET) ===\n\n")
 
 # Chargement des bibliothèques
 library(pls)
 library(glmnet)
 
 # Chargement des données
-data_path <- "data/simulated_data/TP5_a25_reg_app.txt"
+data_path <- "./data/simulated_data/TP5_a25_reg_app.txt"
 data_reg <- read.table(data_path, header = TRUE, sep = " ", quote = "\"")
 
 cat("Données chargées:", nrow(data_reg), "observations\n\n")
@@ -65,10 +65,10 @@ cat("OK -", length(test_pred), "prédictions\n\n")
 # PARTIE 2 : CLASSIFICATION
 # ============================================================================
 
-cat("=== CRÉATION DU FICHIER .RData POUR CLASSIFICATION ===\n\n")
+cat("=== CRÉATION DU FICHIER .RData POUR CLASSIFICATION (VERSION CARET) ===\n\n")
 
-library(MASS)
-library(mda)
+library(klaR)
+library(caret)
 
 # Chargement des données
 data_path_clas <- "data/simulated_data/TP5_a25_clas_app.txt"
@@ -76,49 +76,84 @@ data_clas <- read.table(data_path_clas, header = TRUE, sep = " ", quote = "\"")
 
 cat("Données chargées:", nrow(data_clas), "observations\n\n")
 
-# Préparation des données
-vars_categorical <- c("X46", "X47", "X48", "X49", "X50")
-data_clas[vars_categorical] <- lapply(data_clas[vars_categorical], as.factor)
 data_clas$y <- as.factor(data_clas$y)
 levels(data_clas$y) <- make.names(levels(data_clas$y))
 
-X_fda <- data_clas[, -which(names(data_clas) == "y")]
-y_fda <- data_clas$y
-
 cat("Distribution des classes:\n")
-print(table(y_fda))
+print(table(data_clas$y))
 
-data_fda <- cbind(X_fda, y = y_fda)
+# === RDA (REGULARIZED DISCRIMINANT ANALYSIS) AVEC CARET TRAIN ===
 
-# Entraîner FDA
-cat("\nEntraînement du modèle FDA (degree=1, nprune=10)...\n")
+cat("\nOptimisation des hyperparamètres RDA avec caret::train()...\n")
+
+# Configuration du contrôle de validation croisée
+train_control <- trainControl(
+  method = "cv",
+  number = 10,
+  savePredictions = "final",
+  classProbs = TRUE
+)
+
+# Grille de paramètres
+rda_grid <- expand.grid(
+  lambda = seq(0, 1, by = 0.1),
+  gamma = seq(0, 1, by = 0.1)
+)
+
+# Seeds pour robustesse
+seeds <- c(2025, 42, 123)
+
+# Fonction multi-seed (comme dans le notebook)
+run_model_multiseed <- function(method_name, data, grid = NULL) {
+  accs <- c()
+  models <- list()
+
+  for (s in seeds) {
+    set.seed(s)
+    fit <- train(
+      y ~ ., data = data,
+      method = method_name,
+      trControl = train_control,
+      metric = "Accuracy",
+      tuneGrid = grid
+    )
+    accs <- c(accs, max(fit$results$Accuracy))
+    models[[as.character(s)]] <- fit
+  }
+
+  list(
+    mean_acc = mean(accs),
+    sd_acc = sd(accs),
+    models = models,
+    best = models[[as.character(seeds[which.max(accs)])]]
+  )
+}
+
+# Lancer l'optimisation avec multi-seed
+cat("Lancement de l'optimisation RDA (", nrow(rda_grid), "combinaisons × 3 seeds)...\n")
+rda_res <- run_model_multiseed("rda", data_clas, rda_grid)
+
+# Récupérer les meilleurs paramètres
+best_lambda <- rda_res$best$bestTune$lambda
+best_gamma <- rda_res$best$bestTune$gamma
+
+cat("\nMeilleurs hyperparamètres trouvés (caret multi-seed):\n")
+cat("  Lambda:", best_lambda, "\n")
+cat("  Gamma:", best_gamma, "\n")
+cat("  Accuracy CV moyenne:", round(rda_res$mean_acc, 4), "\n")
+cat("  Écart-type:", round(rda_res$sd_acc, 4), "\n\n")
+
+# Entraîner le modèle RDA final avec les meilleurs paramètres
+cat("Entraînement du modèle RDA final...\n")
 set.seed(2025)
-fda_model <- fda(y ~ ., data = data_fda, degree = 1, nprune = 10)
+class_model <- rda(y ~ ., data = data_clas, lambda = best_lambda, gamma = best_gamma)
 
-fda_scores <- predict(fda_model, type = "variates")
-data_fda_qda <- data.frame(fda_scores, y = data_fda$y)
-
-cat("Nombre de composantes FDA:", ncol(fda_scores), "\n")
-
-# Entraîner QDA sur les composantes FDA
-cat("Entraînement du modèle QDA sur composantes FDA...\n")
-qda_model <- qda(y ~ ., data = data_fda_qda)
-
-class_model <- qda_model
-
-# Fonction classifieur
+# Fonction classifieur avec RDA
 classifieur <- function(test_set) {
-  library(MASS)
-  library(mda)
+  library(klaR)
 
-  vars_categorical <- c("X46", "X47", "X48", "X49", "X50")
-  test_set[vars_categorical] <- lapply(test_set[vars_categorical], as.factor)
-
-  fda_test_scores <- predict(fda_model, newdata = test_set, type = "variates")
-  fda_test_df <- as.data.frame(fda_test_scores)
-  colnames(fda_test_df) <- colnames(data_fda_qda)[1:(ncol(data_fda_qda)-1)]
-
-  preds <- predict(class_model, newdata = fda_test_df)$class
+  # Prédire avec RDA
+  preds <- predict(class_model, newdata = test_set)$class
   as.factor(gsub("^X", "", as.character(preds)))
 }
 
@@ -129,5 +164,8 @@ cat("OK -", length(test_pred_clas), "prédictions\n\n")
 
 # Sauvegarde
 cat("Sauvegarde dans env.RData...\n")
-save("reg_model", "regresseur", "class_model", "classifieur", file = "env.RData")
+save("pls_model", "lasso_pls_model", "n_comp_pls", "regresseur",
+     "class_model", "classifieur",
+     "best_lambda", "best_gamma",
+     file = "env.RData")
 cat("Terminé !\n")
