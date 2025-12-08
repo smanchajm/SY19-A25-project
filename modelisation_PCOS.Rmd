@@ -31,7 +31,11 @@ library(knitr)
 library(randomForest)
 library(pROC)
 library(kernlab)  
-library(klaR)     
+library(klaR)
+library(kableExtra)
+library(caret)
+library(dplyr)
+
 
 
 # Seed pour reproductibilité
@@ -436,6 +440,7 @@ for (v in names(df_numeric)) {
   }
 }
 
+```
 
 # 7. KNN
 
@@ -457,7 +462,7 @@ model_knn <- train(
 
 cat("\nRésultats KNN :\n")
 print(model_knn$results)
-
+```
 
 #8. Naive Bayes
 
@@ -477,6 +482,8 @@ model_nb <- train(
 
 cat("\nRésultats Naive Bayes:\n")
 print(model_nb$results)
+
+```
 
 # Ridge Logistic Regression (alpha = 0)
 
@@ -501,6 +508,8 @@ model_ridge <- train(
 cat("\nRésultats Ridge:\n")
 print(model_ridge$results)
 
+```
+
 #9. Lasso Logistic Regression (alpha = 1)
 
 ```{r model_lasso}
@@ -523,6 +532,8 @@ model_lasso <- train(
 cat("\nRésultats Lasso:\n")
 print(model_lasso$results)
 
+```
+
 # 10. Elastic Net
 
 ```{r model_elasticnet}
@@ -542,6 +553,8 @@ model_en <- train(
 cat("\nRésultats Elastic Net :\n")
 print(model_en$results)
 
+```
+
 # 11. SVM Linéaire
 
 ```{r model_svm_linear}
@@ -560,7 +573,7 @@ model_svm_linear <- train(
 
 cat("\nRésultats SVM Linéaire :\n")
 print(model_svm_linear$results)
-
+```
 # 12. SVM RBF 
 
 ```{r model_svm_rbf}
@@ -580,7 +593,7 @@ model_svm_rbf <- train(
 
 cat("\nRésultats SVM RBF :\n")
 print(model_svm_rbf$results)
-
+```
 #13. GBM
 ```{r model_gbm}
 cat("=== GBM ===\n")
@@ -599,23 +612,114 @@ model_gbm <- train(
 
 cat("\nRésultats GBM :\n")
 print(model_gbm$results)
-
+```
 # 14. XGBoost
 
-```{r model_xgb}
+```{r xgboost}
 cat("=== XGBoost ===\n")
+
+library(xgboost)
+
+# Préparation des matrices
+X <- as.matrix(df_numeric[, setdiff(names(df_numeric), "PCOS")])
+y <- ifelse(df_numeric$PCOS == "Yes", 1, 0)
+
+dtrain <- xgb.DMatrix(data = X, label = y)
+
+# Paramètres rapides
+params <- list(
+  booster = "gbtree",
+  objective = "binary:logistic",
+  eval_metric = "auc",
+  eta = 0.1,
+  max_depth = 3,
+  subsample = 0.8,
+  colsample_bytree = 0.8
+)
 
 set.seed(2025)
 
-model_xgb <- train(
-  PCOS ~ .,
-  data = df_numeric,
-  method = "xgbTree",
-  trControl = cv_control,
-  metric = "BalancedAccuracy",
-  tuneLength = 15
+# Cross-validation
+cv_xgb <- xgb.cv(
+  params = params,
+  data = dtrain,
+  nrounds = 150,
+  nfold = 5,                 # plus rapide + plus stable
+  verbose = FALSE,
+  showsd = TRUE,
+  early_stopping_rounds = 20 # si NULL → pas grave
 )
 
-cat("\nRésultats XGBoost :\n")
-print(model_xgb$results)
+# Sécurisation de best_iter
+best_iter <- cv_xgb$best_iteration
 
+if (is.null(best_iter) || best_iter < 1) {
+  cat("Aucune early-stopping iteration détectée → on fixe best_iter = 50\n")
+  best_iter <- 50
+}
+
+cat("Best iteration retenue :", best_iter, "\n")
+
+# Entraînement final
+model_xgb <- xgb.train(
+  params = params,
+  data = dtrain,
+  nrounds = best_iter
+)
+
+cat("XGBoost entraîné avec succès \n")
+
+```{r results_summary}
+
+
+extract_metrics <- function(model) {
+  p <- model$pred
+  
+  # filtrer pour le meilleur tuning (important pour RF, glmnet, SVM, GBM…)
+  if (!is.null(model$bestTune)) {
+    for (col in names(model$bestTune)) {
+      p <- p[p[[col]] == model$bestTune[[col]], ]
+    }
+  }
+  
+  cm <- confusionMatrix(p$pred, p$obs, positive = "Yes")
+  
+  data.frame(
+    BalancedAccuracy = cm$byClass["Balanced Accuracy"],
+    Sensitivity      = cm$byClass["Sensitivity"],
+    Specificity      = cm$byClass["Specificity"],
+    AUC              = if("Yes" %in% colnames(p)) {
+                         try(as.numeric(pROC::auc(p$obs, p$Yes)), silent = TRUE)
+                       } else { NA },
+    F1               = cm$byClass["F1"]
+  )
+}
+
+results <- list(
+  "Logistic Regression" = extract_metrics(model_logistic),
+  "Random Forest"       = extract_metrics(model_rf),
+  "LDA"                 = extract_metrics(model_lda),
+  "KNN"                 = extract_metrics(model_knn),
+  "Naive Bayes"         = extract_metrics(model_nb),
+  "Ridge"               = extract_metrics(model_ridge),
+  "Lasso"               = extract_metrics(model_lasso),
+  "Elastic Net"         = extract_metrics(model_en),
+  "SVM Linear"          = extract_metrics(model_svm_linear),
+  "SVM RBF"             = extract_metrics(model_svm_rbf),
+  "GBM"                 = extract_metrics(model_gbm)
+)
+
+# Ajouter XGBoost séparément
+results[["XGBoost"]] <- data.frame(
+  BalancedAccuracy = NA,
+  Sensitivity      = NA,
+  Specificity      = NA,
+  AUC              = cv_xgb$evaluation_log$test_auc_mean[best_iter],
+  F1               = NA
+)
+
+final_table <- bind_rows(results, .id = "Model")
+
+library(kableExtra)
+kable(final_table, digits = 4, caption = "Résumé des performances des modèles") %>%
+  kable_classic(full_width = FALSE)
