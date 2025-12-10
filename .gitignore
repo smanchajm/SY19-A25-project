@@ -10,6 +10,7 @@ CLAUDE.md
 *.Rproj
 regression_submission.RData
 classification_submission.RData
+env.RData
 
 # R Markdown outputs
 *.html
@@ -27,5 +28,3 @@ Thumbs.db
 
 # Draft files
 draft/
-
-docs/
