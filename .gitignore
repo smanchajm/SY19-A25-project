@@ -11,6 +11,7 @@ CLAUDE.md
 regression_submission.RData
 classification_submission.RData
 env.RData
+*.rds
 
 # R Markdown outputs
 *.html
