@@ -1,0 +1,315 @@
+---
+title: "Optimisation de Régression : GAM Avancé vs. Lasso Baseline"
+output: 
+  html_document:
+    toc: true
+    toc_depth: 3
+    theme: readable
+---
+
+```{r setup, include=FALSE}
+# Configuration initiale
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+
+library(caret)
+library(glmnet)
+library(mgcv)
+library(randomForest)
+library(dplyr)
+library(doParallel)
+
+# Activation du calcul parallèle
+cores <- detectCores() - 1
+cl <- makeCluster(cores)
+registerDoParallel(cl)
+cat("Nb de coeurs utilisés pour les calculs :", cores, "\n")
+
+```
+
+## setup
+```{r loading}
+# Charger le dataset
+data_path <- "../data/simulated_data/TP5_a25_reg_app.txt"
+
+# Charger le dataset
+X.reg <- read.table(data_path)
+
+# 1. Identifier toutes les colonnes X (exclure 'y')
+colonnes_X <- colnames(X.reg)[!colnames(X.reg) %in% "y"]
+
+# 2. Convertir toutes les colonnes X en type numérique
+# Ceci est crucial si read.table a interprété une colonne comme 'list' ou 'character'.
+# as.character(x) gère le cas où R a lu la colonne comme un facteur/caractère.
+# as.numeric() force ensuite la conversion.
+X.reg[, colonnes_X] <- lapply(X.reg[, colonnes_X], function(x) {
+  as.numeric(as.character(x)) 
+})
+
+# 3. Vérification (optionnelle)
+cat("Type de X86 après correction :", class(X.reg$X86), "\n")
+
+# --- Continuer avec le partitionnement ---
+set.seed(42)
+train_index <- createDataPartition(X.reg$y, p = 0.8, list = FALSE)
+data_train <- X.reg[train_index, ]
+data_test  <- X.reg[-train_index, ]
+
+# ... Vous pouvez maintenant relancer le modèle GAM ...
+
+cat("Taille de l'ensemble d'entraînement :", nrow(data_train), "observations.\n")
+cat("Taille de l'ensemble de test :", nrow(data_test), "observations.\n")
+```
+
+```{r cross val setup}
+fitControl <- trainControl(method = "repeatedcv",
+                           number = 10,       # 10 plis
+                           repeats = 3,       # Répétée 3 fois
+                           allowParallel = TRUE,
+                           verboseIter = FALSE)
+
+```
+
+```{r baseline}
+cat("--- Entraînement du Modèle Lasso (Baseline) ---\n")
+
+# Tuning du paramètre de régularisation lambda et alpha (si on veut explorer Ridge/Elastic Net)
+# Ici, on fixe alpha=1 pour le Lasso pur.
+lasso_grid <- expand.grid(alpha = 1, 
+                          lambda = 10^seq(-4, 0, length.out = 30))
+
+model_lasso <- train(y ~ ., 
+                     data = data_train, 
+                     method = "glmnet", 
+                     trControl = fitControl,
+                     tuneGrid = lasso_grid)
+
+# Affichage des meilleurs hyperparamètres
+print(model_lasso$bestTune)
+
+```
+## selection (RF)
+```{r selection (RF)}
+
+cat("--- Sélection de Features Non-Linéaire via Random Forest ---\n")
+
+# Entraînement d'un RF rapide pour obtenir l'importance
+set.seed(42)
+rf_profile <- train(y ~ ., 
+                    data = data_train,
+                    method = "ranger", 
+                    importance = 'impurity',
+                    trControl = fitControl,
+                    num.trees = 100) # Moins d'arbres pour la rapidité
+
+# Récupération des N meilleures variables (Exemple: Top 40)
+imp <- varImp(rf_profile)
+top_n <- 70 # Choisir le nombre de variables à retenir pour le GAM
+top_vars <- rownames(imp$importance)[order(imp$importance$Overall, decreasing = TRUE)][1:top_n]
+
+cat("Variables retenues (Top", top_n, "par RF) :", top_vars, "\n")
+
+```
+## Gam 
+
+```{r gam}
+
+cat("--- Configuration du Grid Search Parallèle pour BAM ---\n")
+
+# Grille de tuning (similaire à vos concurrents, ajustée pour plus de résolution)
+grid_tuning <- expand.grid(
+  #gamma = seq(1, 2.5, by = 0.5)  # Pénalité (gamma)
+  gamma = 1.1
+)
+
+# Création de la formule avec les top variables
+# Utilisation de 'ts' (thin plate) ou 'cs' (cubic) pour la base
+gam_formula_str <- paste("y ~", paste(paste0("s(", top_vars, ", bs='cs')"), collapse = " + "))
+
+
+```
+```{r cross val setup}
+
+evaluate_gam_metrics_bam <- function(gamma_val, formula_str, data_df) {
+  library(mgcv)
+  library(caret) # Nécessaire pour createFolds
+    
+  form <- as.formula(formula_str)
+  
+  # Création des folds CV (10 plis)
+  folds <- createFolds(data_df$y, k = 10, list = TRUE)
+  rmses <- c()
+
+  for(f in 1:10) {
+    idx_test <- folds[[f]]
+    train <- data_df[-idx_test, ]
+    test  <- data_df[idx_test, ]
+        
+    m <- tryCatch({
+      # Utilisation de bam pour la rapidité
+      bam(form, data = train, gamma = gamma_val, select = TRUE, discrete = TRUE, method="fREML")
+    }, error = function(e) return(NULL))
+        
+    if(!is.null(m)) {
+      p <- predict(m, test)
+      rmse <- mean((test$y - p)^2)
+      rmses <- c(rmses, rmse)
+    }
+  }
+  
+  # Retourne le RMSE moyen sur les 10 plis
+  return(c(gamma_val, mean(rmses, na.rm=T)))
+}
+
+```
+
+```{r cross val setup}
+cat("Lancement du Grid Search parallèle...\n")
+
+cat(grid_tuning$gamma[1])
+
+results_grid <- foreach(r = 1:nrow(grid_tuning), .combine = rbind, .packages=c('mgcv', 'caret')) %dopar% {
+  cat(grid_tuning$gamma[r])
+  evaluate_gam_metrics_bam(grid_tuning$gamma[r], gam_formula_str, data_train)
+}
+
+# Mise en forme des résultats
+results_df <- as.data.frame(results_grid)
+colnames(results_df) <- c("gamma", "RMSE")
+best_cfg <- results_df %>% arrange(RMSE) %>% head(1)
+
+cat("\n>>> MEILLEURE CONFIGURATION (Tuning direct BAM) :\n")
+print(best_cfg)
+
+# Entraînement du modèle final GAM avec les meilleurs paramètres
+best_gamma <- best_cfg$gamma
+final_gam_formula_str <- gsub(gam_formula_str, fixed = TRUE)
+final_gam_formula <- as.formula(final_gam_formula_str)
+
+model_gam_tuned <- mgcv::bam(final_gam_formula, 
+                             data = data_train, 
+                             gamma = best_gamma, 
+                             select = TRUE, 
+                             discrete = TRUE, 
+                             method="fREML")
+
+# Création d'une structure "caret-like" pour la comparaison
+model_gam_tuned$bestTune <- best_cfg[, c("gamma")]
+model_gam_tuned$results <- results_df
+
+```
+
+## Performances CV
+
+```{r cv}
+# Nous ne pouvons pas utiliser resamples() car le modèle GAM est un objet mgcv::bam, pas caret::train.
+# Nous comparons les meilleurs RMSEs obtenus par les deux méthodes.
+
+# Récupération du meilleur RMSE CV pour le Lasso
+lasso_rmse_cv <- min(model_lasso$results$RMSE)
+
+# Récupération du meilleur RMSE CV pour le GAM/BAM (issu de notre Grid Search)
+gam_rmse_cv <- best_cfg$RMSE
+
+cat("\n>>> RÉSULTATS COMPARATIFS (RMSE Moyen CV) :\n")
+cat("   --------------------------------------\n")
+cat("   RMSE Moyen (CV) - Lasso :", round(lasso_rmse_cv, 4), "\n")
+cat("   RMSE Moyen (CV) - GAM/BAM :", round(gam_rmse_cv, 4), "\n")
+cat("   --------------------------------------\n")
+
+```
+## Selection (Elastic Net)
+```{r}
+
+cat("--- Préfiltrage des variables via Elastic Net ---\n")
+library(glmnet)
+
+# Préparation des données
+X_train <- as.matrix(data_train[, -which(names(data_train) == "y")])
+y_train <- data_train$y
+
+# Cross-validation pour alpha optimal
+alpha_values <- seq(0.1, 0.9, by = 0.1)
+best_alpha <- NULL
+best_cvm <- Inf
+best_cv_model <- NULL
+
+set.seed(42)
+for(alpha in alpha_values) {
+  cv_elastic <- cv.glmnet(X_train, y_train, alpha = alpha, nfolds = 10)
+  if(min(cv_elastic$cvm) < best_cvm) {
+    best_cvm <- min(cv_elastic$cvm)
+    best_alpha <- alpha
+    best_cv_model <- cv_elastic
+  }
+}
+
+cat("Alpha optimal :", best_alpha, "\n")
+cat("Lambda.1se :", best_cv_model$lambda.1se, "\n")
+
+# Modèle final avec paramètres optimaux
+elastic_fit <- glmnet(X_train, y_train, alpha = best_alpha, lambda = best_cv_model$lambda.1se*1.5)
+
+# Variables sélectionnées
+coefs <- coef(elastic_fit)
+coef_names <- rownames(coefs)[-1]  # Enlever le premier nom (intercept)
+coef_values <- as.vector(coefs)[-1]  # Enlever la première valeur (intercept)
+selected_vars_en <- coef_names[which(coef_values != 0)]
+cat("Variables retenues par Elastic Net :", length(selected_vars_en), "\n")
+
+# Données filtrées
+data_train_selected <- data_train[, c(selected_vars_en, "y")]
+
+```
+
+## Test
+```{r }
+# --- Fonction d'évaluation des métriques ---
+# Elle est modifiée pour accepter le modèle BAM/GAM ou le modèle Caret
+evaluate_model_final <- function(model, data, selected_vars) {
+    # Préparer le jeu de données pour la prédiction
+    data_test_subset <- data[, c("y", selected_vars)]
+    
+    # La fonction predict s'adapte automatiquement (caret::predict ou mgcv::predict)
+    predictions <- predict(model, data_test_subset)
+    actuals <- data_test_subset$y
+    
+    # Calcul des métriques
+    mse <- mean((actuals - predictions)^2)
+    R2 <- 1 - sum((actuals - predictions)^2) / sum((actuals - mean(actuals))^2)
+    mae <- mean(abs(actuals - predictions))
+    
+    return(data.frame(RMSE = mse, R2 = R2, MAE = mae))
+}
+
+# --- Évaluation ---
+# Variables pour Lasso (toutes les variables X)
+results_lasso <- evaluate_model_final(model_lasso, data_test, colonnes_X) 
+
+# Variables pour GAM (uniquement les top_vars)
+gam_formula_str <- paste("y ~", paste(paste0("s(", selected_vars_en, ", k=10)"), collapse = " + "))
+
+gam_formula <- as.formula(gam_formula_str)  # <-- AS FORMULA ici
+
+model_gam_tuned <- mgcv::bam(
+  gam_formula, 
+  data = data_train,
+  method = "fREML",   # plus rapide que REML standard
+  select = TRUE,
+  gamma = 1.4,
+  discrete = TRUE     # approximation rapide pour petites bases, peut accélérer
+)
+
+
+results_gam <- evaluate_model_final(model_gam_tuned, data_test, selected_vars_en)
+
+# --- Rapport ---
+final_results <- rbind(Lasso = results_lasso, GAM = results_gam)
+
+cat("\n>>> RESULTATS FINAUX SUR LE TEST SET (20% des données) <<<\n")
+print(final_results %>% arrange(RMSE))
+
+# Arrêt du cluster après tous les calculs
+stopCluster(cl)
+cat("\nCalculs terminés et cluster arrêté.\n")
+
+```

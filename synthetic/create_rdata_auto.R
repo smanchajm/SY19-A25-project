@@ -1,8 +1,7 @@
 cat("=== CRÉATION DU FICHIER .RData POUR SOUMISSION ===\n\n")
 
 # Chargement des bibliothèques
-library(pls)
-library(glmnet)
+library(mgcv)
 
 # Chargement des données
 data_path <- "./data/simulated_data/TP5_a25_reg_app.txt"
@@ -10,50 +9,42 @@ data_reg <- read.table(data_path, header = TRUE, sep = " ", quote = "\"")
 
 cat("Données chargées:", nrow(data_reg), "observations\n\n")
 
-# Extraire X et y
-X <- data_reg[, -which(names(data_reg) == "y")]
-y <- data_reg$y
+# === MODÈLE GAM (GENERALIZED ADDITIVE MODEL) ===
 
-# === PIPELINE PLS + LASSO ===
+# Variables sélectionnées (top 61 variables par corrélation avec y)
+top_vars <- c(
+  "X2",  "X3",  "X6",  "X7",  "X8",  "X11", "X12", "X14", "X16", "X17", "X18", "X19", "X20", "X21", "X22",
+  "X25", "X27", "X33", "X34", "X35", "X36", "X37", "X40", "X41", "X42", "X43", "X44", "X45", "X46", "X49",
+  "X50", "X51", "X52", "X53", "X56", "X57", "X58", "X59", "X60", "X62", "X71", "X72", "X73", "X74", "X75",
+  "X77", "X79", "X80", "X81", "X82", "X84", "X85", "X86", "X90", "X91", "X93", "X94", "X96", "X97", "X98", "X99"
+)
 
-# Étape 1: PLS pour réduction de dimensionnalité
-cat("Entraînement PLS...\n")
-set.seed(2025)
-pls_model <- plsr(y ~ ., data = data_reg, scale = TRUE, validation = "CV", segments = 10)
+cat("Nombre de variables sélectionnées:", length(top_vars), "\n")
 
-# Trouver nombre optimal de composantes
-msep_values <- MSEP(pls_model)$val[1, 1, ]
-optimal_ncomp <- which.min(msep_values) - 1
-n_comp_pls <- min(optimal_ncomp, 20)
+# Créer la formule GAM avec splines sur chaque variable
+cat("Création de la formule GAM...\n")
+gam_formula_str <- paste("y ~", paste(paste0("s(", top_vars, ", k=10)"), collapse = " + "))
+gam_formula <- as.formula(gam_formula_str)
 
-cat("Nombre de composantes PLS:", n_comp_pls, "\n")
+# Entraîner le modèle GAM avec bam() (plus rapide que gam())
+cat("Entraînement du modèle GAM...\n")
+reg_model <- mgcv::bam(
+  gam_formula,
+  data = data_reg,
+  method = "fREML",   # plus rapide que REML standard
+  select = TRUE,      # sélection automatique des termes
+  gamma = 1.4,        # pénalisation supplémentaire pour éviter overfitting
+  discrete = TRUE     # approximation rapide
+)
 
-# Extraire les scores PLS
-pls_scores <- scores(pls_model)[, 1:n_comp_pls]
-data_pls <- data.frame(pls_scores, y = y)
+cat("Modèle GAM entraîné avec succès\n")
 
-# Étape 2: Lasso sur composantes PLS
-cat("Entraînement Lasso sur composantes PLS...\n")
-X_pls_matrix <- as.matrix(pls_scores)
-lasso_pls_model <- cv.glmnet(X_pls_matrix, y, alpha = 1, nfolds = 10)
-
-cat("Lambda optimal:", round(lasso_pls_model$lambda.min, 4), "\n")
-cat("MSE CV estimé:", round(min(lasso_pls_model$cvm), 4), "\n\n")
-
-# Le modèle final est le Lasso sur PLS
-reg_model <- lasso_pls_model
-
-# Fonction regresseur avec pipeline PLS + Lasso
+# Fonction regresseur avec GAM
 regresseur <- function(test_set) {
-  library(pls)
-  library(glmnet)
+  library(mgcv)
 
-  # Étape 1: Transformer avec PLS
-  test_pls_scores <- predict(pls_model, newdata = test_set, type = "scores")[, 1:n_comp_pls]
-
-  # Étape 2: Prédire avec Lasso
-  test_pls_matrix <- as.matrix(test_pls_scores)
-  predict(lasso_pls_model, newx = test_pls_matrix, s = "lambda.min")
+  # Prédire avec le modèle GAM
+  as.vector(predict(reg_model, newdata = test_set, type = "response"))
 }
 
 # Test regresseur
@@ -98,7 +89,6 @@ cat("  Gamma:", best_gamma, "\n\n")
 
 # Entraîner le modèle RDA final sur TOUTES les données avec les meilleurs paramètres
 cat("Entraînement du modèle RDA final sur toutes les données...\n")
-set.seed(2025)
 class_model <- rda(y ~ ., data = data_clas, lambda = best_lambda, gamma = best_gamma)
 
 # Fonction classifieur avec RDA
@@ -117,7 +107,7 @@ cat("OK -", length(test_pred_clas), "prédictions\n\n")
 
 # Sauvegarde
 cat("Sauvegarde dans env.RData...\n")
-save("pls_model", "lasso_pls_model", "n_comp_pls", "regresseur",
+save("reg_model", "regresseur", "top_vars",
      "class_model", "classifieur",
      "best_lambda", "best_gamma",
      file = "env.RData")
