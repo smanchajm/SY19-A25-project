@@ -460,7 +460,24 @@ for (v in names(df_numeric)) {
   }
 }
 
+
 ```
+
+```{r numérisation data}
+
+
+df_numeric_train <- train_data
+df_numeric_test  <- test_data
+
+for (v in names(df_numeric_train)) {
+  if (v != "PCOS" && is.factor(df_numeric_train[[v]])) {
+    df_numeric_train[[v]] <- as.numeric(as.character(df_numeric_train[[v]]))
+    df_numeric_test[[v]]  <- as.numeric(as.character(df_numeric_test[[v]]))
+  }
+}
+```
+
+
 
 # 7. KNN
 
@@ -472,7 +489,7 @@ set.seed(2025)
 
 model_knn <- train(
   PCOS ~ .,
-  data = df_numeric,
+  data = df_numeric_train,
   method = "knn",
   trControl = cv_control,
   metric = "BalancedAccuracy",
@@ -493,7 +510,7 @@ set.seed(2025)
 
 model_nb <- train(
   PCOS ~ .,
-  data = df_numeric,
+  data = df_numeric_train,
   method = "naive_bayes",
   trControl = cv_control,
   metric = "BalancedAccuracy",
@@ -515,7 +532,7 @@ set.seed(2025)
 
 model_ridge <- train(
   PCOS ~ .,
-  data = df_numeric,
+  data = df_numeric_train,
   method = "glmnet",
   trControl = cv_control,
   metric = "BalancedAccuracy",
@@ -539,7 +556,7 @@ set.seed(2025)
 
 model_lasso <- train(
   PCOS ~ .,
-  data = df_numeric,
+  data = df_numeric_train,
   method = "glmnet",
   trControl = cv_control,
   metric = "BalancedAccuracy",
@@ -563,7 +580,7 @@ set.seed(2025)
 
 model_en <- train(
   PCOS ~ .,
-  data = df_numeric,
+  data = df_numeric_train,
   method = "glmnet",
   trControl = cv_control,
   metric = "BalancedAccuracy",
@@ -584,7 +601,7 @@ set.seed(2025)
 
 model_svm_linear <- train(
   PCOS ~ .,
-  data = df_numeric,
+  data = df_numeric_train,
   method = "svmLinear",
   trControl = cv_control,
   metric = "BalancedAccuracy",
@@ -603,7 +620,7 @@ set.seed(2025)
 
 model_svm_rbf <- train(
   PCOS ~ .,
-  data = df_numeric,
+  data = df_numeric_train,
   method = "svmRadial",
   trControl = cv_control,
   metric = "BalancedAccuracy",
@@ -622,7 +639,7 @@ set.seed(2025)
 
 model_gbm <- train(
   PCOS ~ .,
-  data = df_numeric,
+  data = df_numeric_train,
   method = "gbm",
   trControl = cv_control,
   metric = "BalancedAccuracy",
@@ -633,113 +650,113 @@ model_gbm <- train(
 cat("\nRésultats GBM :\n")
 print(model_gbm$results)
 ```
-# 14. XGBoost
+#14. RDA
 
-```{r xgboost}
-cat("=== XGBoost ===\n")
-
-library(xgboost)
-
-# Préparation des matrices
-X <- as.matrix(df_numeric[, setdiff(names(df_numeric), "PCOS")])
-y <- ifelse(df_numeric$PCOS == "Yes", 1, 0)
-
-dtrain <- xgb.DMatrix(data = X, label = y)
-
-# Paramètres rapides
-params <- list(
-  booster = "gbtree",
-  objective = "binary:logistic",
-  eval_metric = "auc",
-  eta = 0.1,
-  max_depth = 3,
-  subsample = 0.8,
-  colsample_bytree = 0.8
-)
+```{r RDA}
+cat("=== Entraînement : RDA ===\n")
 
 set.seed(2025)
 
-# Cross-validation
-cv_xgb <- xgb.cv(
-  params = params,
-  data = dtrain,
-  nrounds = 150,
-  nfold = 5,                 # plus rapide + plus stable
-  verbose = FALSE,
-  showsd = TRUE,
-  early_stopping_rounds = 20 # si NULL → pas grave
-)
+# ==== Préparation des données pour RDA ====
 
-# Sécurisation de best_iter
-best_iter <- cv_xgb$best_iteration
+# On copie train_data
+train_data_rda <- train_data
+test_data_rda  <- test_data
 
-if (is.null(best_iter) || best_iter < 1) {
-  cat("Aucune early-stopping iteration détectée → on fixe best_iter = 50\n")
-  best_iter <- 50
+# 1. Supprimer les variables quasi-constantes
+nzv <- nearZeroVar(train_data_rda, saveMetrics = FALSE)
+if (length(nzv) > 0) {
+  train_data_rda <- train_data_rda[, -nzv]
+  test_data_rda  <- test_data_rda[, -nzv]
 }
 
-cat("Best iteration retenue :", best_iter, "\n")
+# 2. Supprimer les variables ultra corrélées
+num_vars <- train_data_rda[, sapply(train_data_rda, is.numeric)]
+corr_mat <- cor(num_vars)
+high_corr <- findCorrelation(corr_mat, cutoff = 0.90)
 
-# Entraînement final
-model_xgb <- xgb.train(
-  params = params,
-  data = dtrain,
-  nrounds = best_iter
+if (length(high_corr) > 0) {
+  train_data_rda <- train_data_rda[, -high_corr]
+  test_data_rda  <- test_data_rda[, -high_corr]
+}
+
+
+model_rda <- train(
+  PCOS ~ .,
+  data = train_data_rda,
+  method = "rda",
+  trControl = cv_control,
+  metric = "BalancedAccuracy",
+  tuneLength = 10
 )
 
-cat("XGBoost entraîné avec succès \n")
 
+cat("\nRésultats RDA (CV):\n")
+print(model_rda$results)
+
+cat("\nMeilleurs hyperparamètres RDA:\n")
+print(model_rda$bestTune)
+
+
+
+```
+#14. Résultats
 ```{r results_summary}
+# === Version numérique du jeu de Test ===
 
-
-extract_metrics <- function(model) {
-  p <- model$pred
-  
-  # filtrer pour le meilleur tuning (important pour RF, glmnet, SVM, GBM…)
-  if (!is.null(model$bestTune)) {
-    for (col in names(model$bestTune)) {
-      p <- p[p[[col]] == model$bestTune[[col]], ]
-    }
+# Conversion facteur → numérique (même logique que pour le train)
+for (v in names(df_numeric_test)) {
+  if (v != "PCOS" && is.factor(df_numeric_test[[v]])) {
+    df_numeric_test[[v]] <- as.numeric(as.character(df_numeric_test[[v]]))
   }
-  
-  cm <- confusionMatrix(p$pred, p$obs, positive = "Yes")
-  
+}
+
+
+
+# === Évaluation finale sur les données de Test ===
+
+test_metrics <- function(model, test_data) {
+  preds <- predict(model, newdata = test_data)
+
+  # Probabilités si disponibles
+  proba <- try(predict(model, newdata = test_data, type = "prob"), silent = TRUE)
+  if (!inherits(proba, "try-error") && "Yes" %in% colnames(proba)) {
+    auc_val <- as.numeric(pROC::auc(test_data$PCOS, proba[ , "Yes"]))
+  } else {
+    auc_val <- NA
+  }
+
+  cm <- confusionMatrix(preds, test_data$PCOS, positive = "Yes")
+
   data.frame(
     BalancedAccuracy = cm$byClass["Balanced Accuracy"],
     Sensitivity      = cm$byClass["Sensitivity"],
     Specificity      = cm$byClass["Specificity"],
-    AUC              = if("Yes" %in% colnames(p)) {
-                         try(as.numeric(pROC::auc(p$obs, p$Yes)), silent = TRUE)
-                       } else { NA },
+    AUC              = auc_val,
     F1               = cm$byClass["F1"]
   )
 }
 
-results <- list(
-  "Logistic Regression" = extract_metrics(model_logistic),
-  "Random Forest"       = extract_metrics(model_rf),
-  "LDA"                 = extract_metrics(model_lda),
-  "KNN"                 = extract_metrics(model_knn),
-  "Naive Bayes"         = extract_metrics(model_nb),
-  "Ridge"               = extract_metrics(model_ridge),
-  "Lasso"               = extract_metrics(model_lasso),
-  "Elastic Net"         = extract_metrics(model_en),
-  "SVM Linear"          = extract_metrics(model_svm_linear),
-  "SVM RBF"             = extract_metrics(model_svm_rbf),
-  "GBM"                 = extract_metrics(model_gbm)
+# Pour les modèles nécessitant les données numériques (KNN, SVM, glmnet, GBM)
+results_test <- list(
+  "Logistic Regression" = test_metrics(model_logistic, test_data),
+  "Random Forest"       = test_metrics(model_rf,       test_data),
+  "LDA"                 = test_metrics(model_lda,      test_data),
+  "RDA"                 = test_metrics(model_rda, test_data_rda),
+  
+  # versions numériques
+  "KNN"                 = test_metrics(model_knn,        df_numeric_test),
+  "Naive Bayes"         = test_metrics(model_nb,         df_numeric_test),
+  "Ridge"               = test_metrics(model_ridge,      df_numeric_test),
+  "Lasso"               = test_metrics(model_lasso,      df_numeric_test),
+  "Elastic Net"         = test_metrics(model_en,         df_numeric_test),
+  "SVM Linear"          = test_metrics(model_svm_linear, df_numeric_test),
+  "SVM RBF"             = test_metrics(model_svm_rbf,    df_numeric_test),
+  "GBM"                 = test_metrics(model_gbm,        df_numeric_test)
 )
 
-# Ajouter XGBoost séparément
-results[["XGBoost"]] <- data.frame(
-  BalancedAccuracy = NA,
-  Sensitivity      = NA,
-  Specificity      = NA,
-  AUC              = cv_xgb$evaluation_log$test_auc_mean[best_iter],
-  F1               = NA
-)
+final_test_table <- bind_rows(results_test, .id = "Model")
 
-final_table <- bind_rows(results, .id = "Model")
-
-library(kableExtra)
-kable(final_table, digits = 4, caption = "Résumé des performances des modèles") %>%
+kable(final_test_table, digits = 4,
+      caption = "Performances finales sur le jeu de TEST (indépendant)") %>%
   kable_classic(full_width = FALSE)
