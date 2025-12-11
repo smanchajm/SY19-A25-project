@@ -1,0 +1,396 @@
+---
+title: "Classification - Optimisation RDA"
+output:
+  pdf_document: default
+  html_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+```
+
+# Objectif
+
+Ce notebook se concentre sur l'optimisation des hyperparamètres de RDA (Regularized Discriminant Analysis) pour la classification sur données simulées. RDA est un compromis entre LDA (Linear Discriminant Analysis) et QDA (Quadratic Discriminant Analysis), contrôlé par deux paramètres :
+
+- **gamma** : Compromis entre LDA (gamma=1) et QDA (gamma=0)
+- **lambda** : Régularisation vers une matrice de covariance proportionnelle à l'identité
+
+# Chargement des données et préparation
+
+```{r libraries}
+library(caret)
+library(klaR)  # Pour RDA
+```
+
+```{r load_data}
+data_path <- "../data/simulated_data/TP5_a25_clas_app.txt"
+data_clas <- read.table(data_path, header = TRUE, sep = " ", quote = "\"")
+
+# Conversion de y en facteur avec noms valides
+data_clas$y <- as.factor(data_clas$y)
+levels(data_clas$y) <- make.names(levels(data_clas$y))
+
+cat("Dimensions du dataset:", dim(data_clas), "\n")
+cat("Distribution de y:\n")
+print(table(data_clas$y))
+```
+
+```{r train_test_split}
+# Split stratifié 80/20
+set.seed(2025)
+trainIndex <- createDataPartition(data_clas$y, p = 0.8, list = FALSE)
+data_train <- data_clas[trainIndex, ]
+data_test <- data_clas[-trainIndex, ]
+
+cat("\nTrain:", dim(data_train), "\n")
+cat("Test:", dim(data_test), "\n")
+cat("\nDistribution Train:\n")
+print(prop.table(table(data_train$y)))
+cat("\nDistribution Test:\n")
+print(prop.table(table(data_test$y)))
+```
+
+# Optimisation des hyperparamètres RDA
+
+## Configuration de la grille de recherche
+
+```{r rda_grid}
+# Grille de recherche pour gamma et lambda
+rda_grid <- expand.grid(
+  gamma = seq(0, 1, by = 0.1),   # 11 valeurs : 0.0, 0.1, ..., 1.0
+  lambda = seq(0, 1, by = 0.1)   # 11 valeurs : 0.0, 0.1, ..., 1.0
+)
+
+cat("Nombre de combinaisons à tester:", nrow(rda_grid), "\n")
+cat("Gamma values:", unique(rda_grid$gamma), "\n")
+cat("Lambda values:", unique(rda_grid$lambda), "\n")
+```
+
+## Optimisation avec validation croisée 5-fold
+
+```{r rda_cv_optimization}
+# Configuration de la validation croisée
+train_control <- trainControl(
+  method = "cv",
+  number = 5,              # 5-fold CV
+  savePredictions = "final",
+  classProbs = TRUE,
+  verboseIter = FALSE
+)
+
+# Entraînement avec caret
+cat("\nEntraînement RDA avec", nrow(rda_grid), "combinaisons...\n")
+cat("Cela peut prendre 1-2 minutes.\n\n")
+
+set.seed(2025)
+rda_fit <- train(
+  y ~ .,
+  data = data_train,
+  method = "rda",
+  trControl = train_control,
+  tuneGrid = rda_grid,
+  metric = "Accuracy"
+)
+
+cat("\n=== OPTIMISATION TERMINÉE ===\n\n")
+```
+
+## Résultats de l'optimisation
+
+```{r rda_results}
+# Meilleurs paramètres
+best_params <- rda_fit$bestTune
+best_acc_cv <- max(rda_fit$results$Accuracy)
+
+cat("=== MEILLEURS PARAMÈTRES ===\n")
+cat("Gamma (LDA-QDA compromise):", best_params$gamma, "\n")
+cat("Lambda (shrinkage):", best_params$lambda, "\n")
+cat("Accuracy CV (5-fold):", round(best_acc_cv, 4), "\n\n")
+
+# Afficher les résultats complets
+cat("=== TOP 10 COMBINAISONS ===\n")
+results_sorted <- rda_fit$results[order(-rda_fit$results$Accuracy), ]
+print(head(results_sorted, 10))
+```
+
+## Visualisation des résultats
+
+```{r rda_heatmap, fig.width=8, fig.height=6}
+library(ggplot2)
+library(reshape2)
+
+# Créer une matrice pour le heatmap
+acc_matrix <- matrix(0, nrow = length(unique(rda_grid$gamma)),
+                     ncol = length(unique(rda_grid$lambda)))
+rownames(acc_matrix) <- sort(unique(rda_grid$gamma))
+colnames(acc_matrix) <- sort(unique(rda_grid$lambda))
+
+for (i in 1:nrow(rda_fit$results)) {
+  g <- as.character(rda_fit$results$gamma[i])
+  l <- as.character(rda_fit$results$lambda[i])
+  acc_matrix[g, l] <- rda_fit$results$Accuracy[i]
+}
+
+# Convertir en format long pour ggplot
+acc_df <- melt(acc_matrix)
+colnames(acc_df) <- c("Gamma", "Lambda", "Accuracy")
+
+# Heatmap
+ggplot(acc_df, aes(x = Lambda, y = Gamma, fill = Accuracy)) +
+  geom_tile() +
+  geom_text(aes(label = sprintf("%.3f", Accuracy)), size = 2.5, color = "white") +
+  scale_fill_gradient2(low = "red", mid = "yellow", high = "green",
+                       midpoint = median(acc_df$Accuracy)) +
+  labs(title = "RDA: Accuracy en fonction de Gamma et Lambda",
+       subtitle = sprintf("Meilleur: Gamma=%.1f, Lambda=%.1f, Acc=%.4f",
+                         best_params$gamma, best_params$lambda, best_acc_cv),
+       x = "Lambda (shrinkage vers identité)",
+       y = "Gamma (LDA=1, QDA=0)") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+```{r rda_line_plots, fig.width=10, fig.height=4}
+library(gridExtra)
+
+# Profil Gamma (fixant Lambda au meilleur)
+best_lambda <- best_params$lambda
+gamma_profile <- rda_fit$results[rda_fit$results$lambda == best_lambda, ]
+
+p1 <- ggplot(gamma_profile, aes(x = gamma, y = Accuracy)) +
+  geom_line(color = "steelblue", linewidth = 1) +
+  geom_point(color = "steelblue", size = 2) +
+  geom_vline(xintercept = best_params$gamma, linetype = "dashed", color = "red") +
+  labs(title = sprintf("Profil Gamma (Lambda fixé à %.1f)", best_lambda),
+       x = "Gamma (LDA=1, QDA=0)",
+       y = "Accuracy (CV)") +
+  theme_minimal()
+
+# Profil Lambda (fixant Gamma au meilleur)
+best_gamma <- best_params$gamma
+lambda_profile <- rda_fit$results[rda_fit$results$gamma == best_gamma, ]
+
+p2 <- ggplot(lambda_profile, aes(x = lambda, y = Accuracy)) +
+  geom_line(color = "darkorange", linewidth = 1) +
+  geom_point(color = "darkorange", size = 2) +
+  geom_vline(xintercept = best_params$lambda, linetype = "dashed", color = "red") +
+  labs(title = sprintf("Profil Lambda (Gamma fixé à %.1f)", best_gamma),
+       x = "Lambda (shrinkage)",
+       y = "Accuracy (CV)") +
+  theme_minimal()
+
+grid.arrange(p1, p2, ncol = 2)
+```
+
+# Évaluation sur le test set
+
+```{r rda_test_evaluation}
+# Prédiction sur test set
+pred_test <- predict(rda_fit, newdata = data_test)
+
+# Matrice de confusion
+cm <- confusionMatrix(pred_test, data_test$y)
+
+cat("\n=== PERFORMANCE SUR TEST SET ===\n")
+cat("Accuracy:", round(cm$overall["Accuracy"], 4), "\n")
+cat("Kappa:", round(cm$overall["Kappa"], 4), "\n\n")
+
+cat("Matrice de confusion:\n")
+print(cm$table)
+
+cat("\nMétriques par classe:\n")
+print(cm$byClass)
+```
+
+# Comparaison CV vs Test
+
+```{r cv_vs_test}
+cat("\n=== COMPARAISON CV vs TEST ===\n")
+cat("Accuracy CV (5-fold):", round(best_acc_cv, 4), "\n")
+cat("Accuracy Test:", round(cm$overall["Accuracy"], 4), "\n")
+cat("Écart:", round(best_acc_cv - cm$overall["Accuracy"], 4), "\n\n")
+
+if (abs(best_acc_cv - cm$overall["Accuracy"]) < 0.02) {
+  cat("✓ Bon équilibre biais-variance (écart < 2%)\n")
+} else if (best_acc_cv > cm$overall["Accuracy"] + 0.02) {
+  cat("⚠ Possible sur-apprentissage (CV >> Test)\n")
+} else {
+  cat("✓ Bonne généralisation (Test ≥ CV)\n")
+}
+```
+
+# RDA avec sélection de variables (Lasso)
+
+Avant d'entraîner le modèle final, on teste une approche combinant sélection de variables par Lasso et RDA, similaire à l'approche GAM + Elastic Net en régression.
+
+```{r rda_lasso_selection}
+cat("\n=== RDA AVEC SÉLECTION LASSO ===\n\n")
+cat("Objectif: Préfiltrer les variables avec Lasso, puis appliquer RDA\n\n")
+
+library(glmnet)
+
+# Préparation des données pour glmnet
+X_train <- as.matrix(data_train[, -which(names(data_train) == "y")])
+y_train_numeric <- as.numeric(data_train$y) - 1  # Convertir facteur en 0/1/2
+
+# Cross-validation pour lambda optimal (Lasso pur, alpha=1)
+set.seed(2025)
+cv_lasso <- cv.glmnet(X_train, y_train_numeric,
+                      alpha = 1,           # Lasso pur
+                      family = "multinomial", # Classification multiclasse
+                      nfolds = 10)
+
+cat("Lambda optimal (lambda.1se):", cv_lasso$lambda.1se, "\n")
+
+# Modèle Lasso avec lambda optimal
+lasso_fit <- glmnet(X_train, y_train_numeric,
+                    alpha = 1,
+                    lambda = cv_lasso$lambda.1se,
+                    family = "multinomial")
+
+# Extraction des variables sélectionnées (au moins une classe avec coef != 0)
+coefs_list <- coef(lasso_fit)
+selected_vars_lasso <- character(0)
+
+for (class_coefs in coefs_list) {
+  coef_matrix <- as.matrix(class_coefs)
+  coef_names <- rownames(coef_matrix)[-1]  # Enlever intercept
+  coef_values <- as.vector(coef_matrix)[-1]
+  vars_nonzero <- coef_names[which(coef_values != 0)]
+  selected_vars_lasso <- unique(c(selected_vars_lasso, vars_nonzero))
+}
+
+cat("Variables sélectionnées par Lasso:", length(selected_vars_lasso), "/", ncol(X_train), "\n")
+
+if (length(selected_vars_lasso) > 0) {
+  cat("Variables retenues:\n")
+  print(selected_vars_lasso)
+
+  # Dataset réduit avec variables Lasso
+  data_train_lasso <- data_train[, c(selected_vars_lasso, "y")]
+  data_test_lasso <- data_test[, c(selected_vars_lasso, "y")]
+
+  cat("\nDimensions après sélection Lasso:\n")
+  cat("Train:", dim(data_train_lasso), "\n")
+  cat("Test:", dim(data_test_lasso), "\n")
+} else {
+  cat("\n⚠ Aucune variable sélectionnée par Lasso, utilisation de toutes les variables\n")
+  data_train_lasso <- data_train
+  data_test_lasso <- data_test
+  selected_vars_lasso <- names(data_train)[names(data_train) != "y"]
+}
+```
+
+```{r rda_lasso_train}
+# Entraînement RDA sur variables sélectionnées
+cat("\n=== ENTRAÎNEMENT RDA (LASSO) ===\n\n")
+
+# Utiliser la même grille que RDA standard
+rda_grid_lasso <- expand.grid(
+  gamma = seq(0, 1, by = 0.1),   # 11 valeurs
+  lambda = seq(0, 1, by = 0.1)   # 11 valeurs
+)
+
+set.seed(2025)
+rda_lasso_fit <- train(
+  y ~ .,
+  data = data_train_lasso,
+  method = "rda",
+  trControl = train_control,
+  tuneGrid = rda_grid_lasso,
+  metric = "Accuracy"
+)
+
+best_params_lasso <- rda_lasso_fit$bestTune
+best_acc_cv_lasso <- max(rda_lasso_fit$results$Accuracy)
+
+cat("Meilleurs paramètres (RDA + Lasso):\n")
+cat("  Gamma:", best_params_lasso$gamma, "\n")
+cat("  Lambda:", best_params_lasso$lambda, "\n")
+cat("  Accuracy CV:", round(best_acc_cv_lasso, 4), "\n\n")
+
+# Évaluation sur test
+pred_test_lasso <- predict(rda_lasso_fit, newdata = data_test_lasso)
+cm_lasso <- confusionMatrix(pred_test_lasso, data_test_lasso$y)
+
+cat("Performance sur test set (RDA + Lasso):\n")
+cat("  Accuracy:", round(cm_lasso$overall["Accuracy"], 4), "\n")
+cat("  Kappa:", round(cm_lasso$overall["Kappa"], 4), "\n\n")
+
+cat("Comparaison RDA standard vs RDA + Lasso:\n")
+cat("  RDA standard - Accuracy CV:", round(best_acc_cv, 4),
+    "| Test:", round(cm$overall["Accuracy"], 4), "\n")
+cat("  RDA + Lasso  - Accuracy CV:", round(best_acc_cv_lasso, 4),
+    "| Test:", round(cm_lasso$overall["Accuracy"], 4), "\n")
+```
+
+# Modèle final sur toutes les données
+
+Une fois les hyperparamètres optimaux identifiés, on réentraîne un modèle RDA final sur **toutes les données disponibles** (train + test) avec un grid search complet pour maximiser la performance en production.
+
+```{r final_model_grid_search}
+cat("\n=== ENTRAÎNEMENT DU MODÈLE FINAL ===\n\n")
+cat("Stratégie: Grid search complet sur toutes les données (train + test combinés)\n")
+cat("Objectif: Maximiser l'utilisation des données pour le modèle de production\n\n")
+
+# Combiner train + test
+data_full <- rbind(data_train, data_test)
+cat("Dataset complet:", nrow(data_full), "observations\n")
+cat("Distribution:\n")
+print(table(data_full$y))
+
+# Grille de recherche complète
+rda_grid_full <- expand.grid(
+  gamma = seq(0, 1, by = 0.1),   # 11 valeurs : 0.0, 0.1, ..., 1.0
+  lambda = seq(0, 1, by = 0.1)   # 11 valeurs : 0.0, 0.1, ..., 1.0
+)
+
+cat("\nGrid search complet:\n")
+cat("  Gamma: [0, 1] par pas de 0.1\n")
+cat("  Lambda: [0, 1] par pas de 0.1\n")
+cat("  Combinaisons à tester:", nrow(rda_grid_full), "\n\n")
+
+# Configuration CV pour sélection finale
+train_control_final <- trainControl(
+  method = "cv",
+  number = 10,  # 10-fold pour plus de robustesse sur dataset complet
+  savePredictions = "final",
+  classProbs = TRUE,
+  verboseIter = FALSE
+)
+
+cat("Entraînement du modèle final avec 10-fold CV...\n")
+cat("Cela peut prendre quelques minutes.\n\n")
+
+set.seed(2025)
+rda_final <- train(
+  y ~ .,
+  data = data_full,
+  method = "rda",
+  trControl = train_control_final,
+  tuneGrid = rda_grid_full,
+  metric = "Accuracy"
+)
+
+cat("\n=== MODÈLE FINAL ENTRAÎNÉ ===\n\n")
+
+# Paramètres finaux
+final_params <- rda_final$bestTune
+final_acc_cv <- max(rda_final$results$Accuracy)
+
+cat("Paramètres finaux:\n")
+cat("  Gamma:", final_params$gamma, "\n")
+cat("  Lambda:", final_params$lambda, "\n")
+cat("  Accuracy CV (10-fold sur toutes les données):", round(final_acc_cv, 4), "\n\n")
+
+# Comparaison avec l'optimisation train-only
+cat("Comparaison avec l'optimisation train-only:\n")
+cat("  RDA standard (train) - Gamma:", best_params$gamma, "Lambda:", best_params$lambda,
+    "Accuracy CV:", round(best_acc_cv, 4), "\n")
+cat("  RDA final (all data)  - Gamma:", final_params$gamma, "Lambda:", final_params$lambda,
+    "Accuracy CV:", round(final_acc_cv, 4), "\n")
+cat("  Amélioration accuracy:",
+    ifelse(final_acc_cv > best_acc_cv, "+", ""),
+    round(final_acc_cv - best_acc_cv, 4), "\n\n")
+```

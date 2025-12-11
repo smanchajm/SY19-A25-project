@@ -1,8 +1,8 @@
 ---
 title: "Modélisation PCOS - Classification Binaire"
 output:
-  html_document: default
   pdf_document: default
+  html_document: default
 ---
 
 # Modélisation PCOS
@@ -697,7 +697,7 @@ cat("Modèle FDA/MARS entraîné\n\n")
 
 # Récupérer les variables sélectionnées par MARS
 # MARS sélectionne automatiquement les variables pertinentes
-selected_terms <- mars_summary$selected.terms
+selected_terms <- mars_summary
 cat("Nombre de termes sélectionnés par MARS:", length(selected_terms), "\n")
 
 # Extraire les noms de variables depuis les termes MARS
@@ -1123,7 +1123,32 @@ results_test <- list(
 
 final_test_table <- bind_rows(results_test, .id = "Model")
 
-cat("\n=== PERFORMANCES FINALES SUR TEST SET (20%) ===\n\n")
+cat("=== DIAGNOSTIC DES MODÈLES ===\n\n")
+
+# Vérifier les hyperparamètres des modèles similaires
+cat("Logistic Regression - Best params:\n")
+print(model_logistic$bestTune)
+
+cat("\nRidge - Best params:\n")
+print(model_ridge$bestTune)
+
+cat("\nElastic Net - Best params:\n")
+print(model_en$bestTune)
+
+cat("\nSVM Linear - Best params:\n")
+print(model_svm_linear$bestTune)
+
+# Vérifier si les prédictions sont identiques
+pred_log <- predict(model_logistic, test_data)
+pred_ridge <- predict(model_ridge, df_numeric_test)
+pred_en <- predict(model_en, df_numeric_test)
+pred_svm <- predict(model_svm_linear, df_numeric_test)
+
+cat("\n--- Comparaison des prédictions ---\n")
+cat("Logistic == Ridge:", sum(pred_log == pred_ridge), "/", length(pred_log), "identiques\n")
+cat("Elastic Net == SVM Linear:", sum(pred_en == pred_svm), "/", length(pred_en), "identiques\n")
+
+cat("\n\n=== PERFORMANCES FINALES SUR TEST SET (20%) ===\n\n")
 cat("Note: Tableau triable avec order() - Exemple: final_test_table[order(-final_test_table$BalancedAccuracy), ]\n\n")
 
 # Afficher le tableau complet avec rownames = Model
@@ -1153,6 +1178,7 @@ best_model <- model_lasso_fda$finalModel
 # Extraire les coefficients pour lambda optimal
 lambda_opt <- model_lasso_fda$bestTune$lambda
 cat("Lambda optimal (régularisation):", lambda_opt, "\n\n")
+
 
 # Coefficients du modèle (log-odds)
 coefs <- coef(best_model, s = lambda_opt)

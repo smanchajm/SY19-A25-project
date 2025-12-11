@@ -80,8 +80,8 @@ cat("\nEntraînement du modèle RDA...\n")
 # Source: RDA_Caret (create_rdata_caret.R)
 # Accuracy CV moyenne: 0.672, SD: 0.0054
 # Choix: λ=0.4 (régularisation équilibrée) pour meilleure généralisation
-best_lambda <- 0.4
-best_gamma <- 0.5
+best_lambda <- 0.55
+best_gamma <- 0.0
 
 cat("Hyperparamètres utilisés (du notebook):\n")
 cat("  Lambda:", best_lambda, "\n")
