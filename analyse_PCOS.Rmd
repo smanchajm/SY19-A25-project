@@ -382,6 +382,82 @@ ggplot(plot_data,
   theme_minimal()
 ```
 
+## Corrélation de toutes les variables (numériques + catégorielles) avec PCOS
+
+Pour les variables catégorielles, nous utilisons le **V de Cramér** qui mesure l'association entre deux variables qualitatives (équivalent de la corrélation pour variables catégorielles).
+
+```{r correlation_all_variables}
+library(lsr)  # Pour cramersV
+
+# Fonction pour calculer association avec PCOS
+calculate_association <- function(var_name, data, target = "PCOS..Y.N.") {
+  var_data <- data[[var_name]]
+  target_data <- data[[target]]
+
+  # Si variable numérique : corrélation de Pearson
+  if (is.numeric(var_data)) {
+    target_numeric <- as.numeric(target_data) - 1
+    cor_val <- cor(var_data, target_numeric, use = "complete.obs")
+    return(data.frame(Variable = var_name,
+                      Association = cor_val,
+                      Type = "Numérique",
+                      stringsAsFactors = FALSE))
+  }
+
+  # Si variable catégorielle : V de Cramér
+  if (is.factor(var_data) || is.character(var_data)) {
+    # Convertir en facteur si nécessaire
+    if (!is.factor(var_data)) var_data <- as.factor(var_data)
+
+    # V de Cramér (entre 0 et 1, pas de signe)
+    cramer_val <- cramersV(var_data, target_data)
+
+    return(data.frame(Variable = var_name,
+                      Association = cramer_val,
+                      Type = "Catégorielle",
+                      stringsAsFactors = FALSE))
+  }
+
+  return(NULL)
+}
+
+# Calculer pour toutes les variables (sauf PCOS elle-même)
+all_vars <- setdiff(names(df), "PCOS..Y.N.")
+association_results <- do.call(rbind, lapply(all_vars, calculate_association, data = df))
+
+# Trier par valeur absolue d'association
+association_results <- association_results[order(-abs(association_results$Association)), ]
+
+# Afficher top 30
+cat("\n=== TOP 30 VARIABLES ASSOCIÉES À PCOS ===\n")
+print(head(association_results, 30), row.names = FALSE)
+
+# Visualisation : Top 20
+top20 <- head(association_results, 20)
+
+ggplot(top20, aes(x = reorder(Variable, abs(Association)),
+                   y = Association,
+                   fill = Type)) +
+  geom_col() +
+  coord_flip() +
+  scale_fill_manual(values = c("Numérique" = "steelblue",
+                                "Catégorielle" = "coral")) +
+  labs(title = "Top 20 Variables Associées à PCOS",
+       x = "Variable",
+       y = "Corrélation",
+       fill = "Type de variable") +
+  theme_minimal() +
+  theme(legend.position = "top")
+
+# Statistiques par type
+cat("\n=== STATISTIQUES PAR TYPE DE VARIABLE ===\n")
+cat("Nombre de variables numériques:", sum(association_results$Type == "Numérique (Pearson)"), "\n")
+cat("Nombre de variables catégorielles:", sum(association_results$Type == "Catégorielle (Cramér V)"), "\n")
+
+cat("\nAssociation moyenne (valeur absolue):\n")
+aggregate(abs(Association) ~ Type, data = association_results, FUN = mean)
+```
+
 ```{r pca_plot}
 
 # PCA dans le premier plan
@@ -410,7 +486,7 @@ fda_data <- data.frame(predict(fda_model)$x, PCOS = df$PCOS..Y.N.)
 ggplot(fda_data,
        aes(x = LD1, color = PCOS)) +
   geom_density() +
-  labs(title = "FDA des Variables Numériques (1D représenté par des densités)",
+  labs(title = "FDA sur le premier plan factoriel",
        x = "LD1", y = "Densité") +
   theme_minimal()
 ```
@@ -418,6 +494,82 @@ ggplot(fda_data,
 # Feature Engineering
 
 Création de nouvelles variables dérivées à partir des observations de l'analyse exploratoire.
+
+## Visualisation de l'effet de la transformation logarithmique (exemple : AMH)
+
+Illustration de l'effet de la transformation log sur AMH (Anti-Müllerian Hormone), variable hormonale fortement associée au PCOS.
+
+```{r log_transformation_example, fig.width=12, fig.height=6}
+library(ggplot2)
+library(gridExtra)
+
+# Préparer données pour AMH
+df_amh <- data.frame(
+  Original = df$AMH.ng.mL.,
+  Log = log1p(df$AMH.ng.mL.),
+  PCOS = df$PCOS..Y.N.
+)
+
+# Plot 1: Histogrammes comparatifs
+p1 <- ggplot(df_amh, aes(x = Original)) +
+  geom_histogram(bins = 30, fill = "lightcoral", color = "white", alpha = 0.7) +
+  labs(title = "Distribution Originale : AMH",
+       x = "AMH (ng/mL)", y = "Fréquence") +
+  theme_minimal()
+
+p2 <- ggplot(df_amh, aes(x = Log)) +
+  geom_histogram(bins = 30, fill = "steelblue", color = "white", alpha = 0.7) +
+  labs(title = "Distribution après Log : AMH",
+       x = "log(1 + AMH)", y = "Fréquence") +
+  theme_minimal()
+
+# Plot 2: Densités avec séparation PCOS
+p3 <- ggplot(df_amh, aes(x = Original, fill = PCOS)) +
+  geom_density(alpha = 0.5) +
+  scale_fill_manual(values = c("0" = "steelblue", "1" = "coral"),
+                    labels = c("Non-PCOS", "PCOS")) +
+  labs(title = "Densité Originale (séparation PCOS)",
+       x = "AMH (ng/mL)", y = "Densité") +
+  theme_minimal() +
+  theme(legend.position = "top")
+
+p4 <- ggplot(df_amh, aes(x = Log, fill = PCOS)) +
+  geom_density(alpha = 0.5) +
+  scale_fill_manual(values = c("0" = "steelblue", "1" = "coral"),
+                    labels = c("Non-PCOS", "PCOS")) +
+  labs(title = "Densité Log (séparation PCOS)",
+       x = "log(1 + AMH)", y = "Densité") +
+  theme_minimal() +
+  theme(legend.position = "top")
+
+grid.arrange(p1, p2, p3, p4, ncol = 2,
+             top = "Effet de la transformation log(1+x) sur AMH")
+
+# Statistiques descriptives
+cat("\n=== STATISTIQUES AMH : AVANT/APRÈS TRANSFORMATION LOG ===\n\n")
+
+original <- df$AMH.ng.mL.
+transformed <- log1p(df$AMH.ng.mL.)
+
+cat("AMH Original:\n")
+cat("  Skewness:", round(e1071::skewness(original, na.rm = TRUE), 3),
+    "(asymétrie droite forte > 1)\n")
+cat("  Kurtosis:", round(e1071::kurtosis(original, na.rm = TRUE), 3), "\n")
+cat("  Médiane:", round(median(original, na.rm = TRUE), 3), "\n")
+cat("  Moyenne:", round(mean(original, na.rm = TRUE), 3), "\n\n")
+
+cat("AMH Log(1 + x):\n")
+cat("  Skewness:", round(e1071::skewness(transformed, na.rm = TRUE), 3),
+    "(plus proche de 0 = symétrique)\n")
+cat("  Kurtosis:", round(e1071::kurtosis(transformed, na.rm = TRUE), 3), "\n")
+cat("  Médiane:", round(median(transformed, na.rm = TRUE), 3), "\n")
+cat("  Moyenne:", round(mean(transformed, na.rm = TRUE), 3), "\n\n")
+
+cat("Interprétation:\n")
+cat("  → La transformation log réduit fortement l'asymétrie (skewness)\n")
+cat("  → Les distributions deviennent plus symétriques (proches de la normale)\n")
+cat("  → La séparation PCOS/non-PCOS est mieux visible après transformation\n")
+```
 
 ```{r feature_engineering}
 
