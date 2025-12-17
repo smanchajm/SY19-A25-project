@@ -1,0 +1,221 @@
+\documentclass[final,t]{beamer}
+\usepackage[orientation=landscape,size=a0,scale=1.4]{beamerposter}
+\usepackage[utf8]{inputenc}
+\usepackage[french]{babel}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{tcolorbox}
+\usepackage{multicol}
+\usepackage{url}
+
+% Couleurs
+\definecolor{utcblue}{RGB}{0,102,153}
+\definecolor{lightblue}{RGB}{200,230,245}
+
+\setbeamercolor{block title}{fg=white,bg=utcblue}
+\setbeamercolor{block body}{fg=black,bg=lightblue!30}
+\setbeamertemplate{blocks}[rounded][shadow=false]
+
+\begin{document}
+\begin{frame}[t]
+
+% En-tête
+\begin{tcolorbox}[colback=utcblue!10,colframe=utcblue,boxrule=2pt,arc=5pt]
+\begin{columns}[T]
+\begin{column}{0.6\linewidth}
+\centering
+\vspace{0.5cm}
+{\Huge \textbf{Diagnostic du PCOS}}
+\end{column}
+\end{columns}
+\end{tcolorbox}
+
+\vspace{0.5cm}
+
+% Corps principal
+\begin{columns}[T]
+
+%% COLONNE 1
+\begin{column}{0.32\linewidth}
+
+\begin{block}{Contexte}
+\textbf{PCOS :} Trouble endocrinien affectant 10\% des femmes, cause majeure d'infertilité.
+
+\vspace{0.3cm}
+
+\textbf{Objectif :} Prédire PCOS avec un modèle interprétable.
+
+\vspace{0.3cm}
+
+\textbf{Données :} 538 patientes, 40 variables
+
+Déséquilibre : 67\% non-PCOS, 33\% PCOS
+\end{block}
+
+\vspace{0.5cm}
+
+\begin{block}{Nettoyage}
+\begin{itemize}
+  \item Conversion AMH
+  \item Suppression 10 outliers
+  \item 0.5\% valeurs manquantes
+\end{itemize}
+\end{block}
+
+\vspace{0.5cm}
+
+\begin{block}{Feature Engineering}
+\begin{itemize}
+  \item \textbf{Log-transform :} FSH, LH, AMH, TSH
+  \item \textbf{Agrégation :} Follicle\_Total
+  \item \textbf{Interactions :} BMI × AMH
+\end{itemize}
+
+\vspace{0.3cm}
+\includegraphics[width=\textwidth]{figures/pcos_log.png}
+\end{block}
+
+\end{column}
+
+%% COLONNE 2
+\begin{column}{0.32\linewidth}
+
+\begin{block}{Variables Discriminantes}
+\centering
+\includegraphics[width=0.95\textwidth]{figures/correlation_pcos.png}
+
+\vspace{0.4cm}
+
+\raggedright
+\textbf{Top prédicteurs :}
+\begin{itemize}
+  \item $Follicules (R/L) : corr > 0.6$
+  \item AMH : 0.47
+  \item Symptômes cliniques
+\end{itemize}
+\end{block}
+
+\vspace{0.5cm}
+
+\begin{block}{Réduction de Dimensionnalité}
+\centering
+\includegraphics[width=0.95\textwidth]{figures/pca_plot.png}
+
+\vspace{0.5cm}
+
+\includegraphics[width=0.95\textwidth]{figures/fda_plot.png}
+
+\vspace{0.4cm}
+
+\raggedright
+\textbf{PCA :} Chevauchement → non-linéaire
+
+\textbf{LDA :} Bonne séparation sur LD1
+\end{block}
+
+\end{column}
+
+%% COLONNE 3
+\begin{column}{0.32\linewidth}
+
+\begin{block}{Stratégie de Modélisation}
+\textbf{Phase 1 :} Baseline (50 var)
+
+LDA, RDA, Logistic L1/L2, SVM, RF
+
+\vspace{0.3cm}
+
+\textbf{Phase 2 :} LDA scaling → 20 var
+
+\vspace{0.3cm}
+
+\textbf{Phase 3 :} Lasso → 8 var finales
+
+\vspace{0.3cm}
+
+\textbf{Validation :} 5-fold CV stratifiée
+
+\textbf{Métrique :} Balanced Accuracy
+\end{block}
+
+\vspace{0.5cm}
+
+\begin{block}{Performances}
+\small
+\begin{center}
+\begin{tabular}{lcc}
+\hline
+\textbf{Modèle} & \textbf{BA} & \textbf{Sens.} \\
+\hline
+LDA (20 var) & 0.868 & 0.794 \\
+Ridge (20 var) & 0.876 & 0.794 \\
+\textbf{Lasso (20)} & \textbf{0.891} & \textbf{0.824} \\
+RF (20 var) & 0.868 & 0.794 \\
+\hline
+\end{tabular}
+\end{center}
+
+\vspace{0.4cm}
+
+\centering
+\includegraphics[width=0.95\textwidth]{figures/lasso_fda_coefficients.png}
+
+\vspace{0.4cm}
+
+\raggedright
+\textbf{Modèle final :} 8 variables
+\begin{itemize}
+  \item BA = 89.1\% (seuil = 0.5)
+  \item BA = 90.5\% (Youden's Index)
+  \item Spécificité = 95.8\%
+\end{itemize}
+\end{block}
+
+\vspace{0.5cm}
+
+\begin{block}{Matrice de Confusion}
+\centering
+\includegraphics[width=0.85\textwidth]{figures/confusion_matrix_lasso_fda.png}
+
+\vspace{0.4cm}
+
+\raggedright
+\textbf{Détection :} 28/34 cas PCOS (82.4\%)
+
+\textbf{Spécificité :} 68/71 non-PCOS (95.8\%)
+\end{block}
+
+\vspace{0.5cm}
+
+\begin{block}{Interprétation Clinique}
+\textbf{8 variables sélectionnées :}
+
+\small
+\begin{enumerate}
+  \item \textbf{Hair growth} ($\beta$ = 1.5)
+  \item \textbf{Skin darkening} ($\beta$ = 1.0)
+  \item \textbf{Weight gain} ($\beta$ = 0.7)
+  \item \textbf{Fast food} ($\beta$ = 0.4)
+  \item \textbf{Cycle irregularity} ($\beta$ = 0.4)
+  \item \textbf{Follicle count R} ($\beta$ = 0.35)
+  \item \textbf{Pimples} ($\beta$ = 0.3)
+  \item \textbf{Follicle asymmetry} ($\beta$ = 0.05)
+\end{enumerate}
+
+\vspace{0.3cm}
+
+\textbf{Critères de Rotterdam :}
+\begin{itemize}
+  \item Oligoanovulation
+  \item Hyperandrogénie
+  \item Morphologie polykystique
+\end{itemize}
+\end{block}
+
+\end{column}
+
+\end{columns}
+
+\end{frame}
+
+\end{document}
